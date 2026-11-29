@@ -18,6 +18,7 @@ import time
 from contextlib import ExitStack
 from itertools import islice, zip_longest
 from pathlib import Path
+from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
@@ -110,6 +111,42 @@ def _get_session_meta(persistence, session_id: str) -> Optional[SessionRecord]:
     """``sessions.get`` that degrades to None on error."""
     return _quiet(lambda: persistence.sessions.get(session_id), None,
                   "get_session failed for %s: %s", session_id, with_exc=True)
+
+
+@dataclass(frozen=True)
+class _OwnerScope:
+    """``sessions.isolate_by_user``: reads limited to the sender's own sessions plus the live one.
+
+    ``user_id`` is the trusted per-turn sender and is ``""`` outside a gateway turn or when several
+    senders were folded into one turn; then only the live session is reachable."""
+    user_id: str
+    current_session_id: Optional[str]
+
+    def allows(self, persistence, session_id: str) -> bool:
+        if session_id and session_id == self.current_session_id:
+            return True
+        if not self.user_id:
+            return False
+        meta = _get_session_meta(persistence, session_id)
+        return meta is not None and meta.user_id == self.user_id
+
+    def discover_ids(self, persistence) -> list[str]:
+        """Session ids a search may touch: the sender's own plus the live one."""
+        owned = persistence.sessions.ids_owned_by(self.user_id) if self.user_id else ()
+        return [*dict.fromkeys([*owned, *([self.current_session_id] if self.current_session_id else [])])]
+
+
+def _owner_scope(current_session_id: Optional[str]) -> Optional[_OwnerScope]:
+    """The scope when ``sessions.isolate_by_user`` is on (read per call: one process serves many profiles)."""
+    from gateway.session_context import bound_session_env
+    from hermes_cli.config import cfg_get, load_config_readonly
+    if not cfg_get(load_config_readonly(), "sessions", "isolate_by_user", default=False):
+        return None
+    return _OwnerScope(bound_session_env("HERMES_SESSION_ACTOR_ID"), current_session_id)
+
+
+def _not_found(sid: str) -> str:
+    return tool_error(f"session_id not found in this profile: {sid}", success=False)
 
 
 def _session_meta_block(meta: SessionRecord) -> dict[str, Any]:
@@ -402,12 +439,13 @@ def _discovery_entry(lineage_root: Optional[str], **fields) -> dict[str, Any]:
     return entry
 
 
-def _title_match_result(persistence, query: str, current_lineage_root: Optional[str]) -> Optional[dict[str, Any]]:
+def _title_match_result(persistence, query: str, current_lineage_root: Optional[str],
+                        scope: Optional[_OwnerScope] = None) -> Optional[dict[str, Any]]:
     """Discovery-shaped result when the query matches a session title, else None."""
     title_query = query.strip().strip("`'\"")  # models often quote a remembered title
     session_id = title_query and _quiet(lambda: persistence.sessions.resolve_by_title(title_query), None,
                                         "resolve_session_by_title failed for %r", title_query)
-    if not session_id:
+    if not session_id or (scope and not scope.allows(persistence, session_id)):
         return None
     lineage_root = _resolve_lineage(persistence, session_id)
     # Same-lineage title hits are in-context only while the session is live;
@@ -551,12 +589,13 @@ def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan
 def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
               detail: str, current_session_id: str | None = None, link_profile: str | None = None,
               after_ts: Optional[int] = None, before_ts: Optional[int] = None,
-              exclude_session_ids: Optional[list[str]] = None, relaxed_from: Optional[str] = None) -> str:
+              exclude_session_ids: Optional[list[str]] = None, relaxed_from: Optional[str] = None,
+              scope: Optional[_OwnerScope] = None) -> str:
     """Discovery shape: FTS5 plus adaptive or full result hydration. ``relaxed_from`` is set on the
     one any-term retry and names the query that matched only rows already in context."""
     current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
     excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
-    title_result = _title_match_result(persistence, query, current_lineage_root)
+    title_result = _title_match_result(persistence, query, current_lineage_root, scope)
     # FTS rows are time-bounded in SQL (_search_filter_clauses); the title match bypasses that
     # query, so it is the one place the window is re-checked in Python.
     if title_result:
@@ -565,9 +604,10 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         title_started = _coerce_started_ts(title_meta.started_at if title_meta else None)
         if {title_sid, title_root} & excluded_roots or not _in_time_window(title_started, after_ts, before_ts):
             title_result = None
+    narrow = {"session_ids": scope.discover_ids(persistence)} if scope else {}
     raw_results, err = _loud(lambda: _search_rows(
         persistence, query, role_filter, _DISCOVER_SCAN_LIMIT, sort, after_ts, before_ts,
-        exclude_sources=list(_HIDDEN_SESSION_SOURCES)), "FTS5 search failed: %s", "Search failed")
+        exclude_sources=list(_HIDDEN_SESSION_SOURCES), **narrow), "FTS5 search failed: %s", "Search failed")
     if err:
         return err
     # Demote cron rows below interactive ones BEFORE dedup so a high-volume cron corpus
@@ -641,7 +681,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     if not seen_sessions and not title_result and not hidden_rows and relaxed_from is None and (
             any_term := _quiet(lambda: persistence.search.any_term_query(query), None, "any-term rewrite failed")):
         return _discover(persistence, any_term, role_filter, limit, sort, detail, current_session_id,
-                         link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query)
+                         link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query, scope=scope)
     for lineage_root, hit in seen_sessions.items():
         if hit is None:
             continue
@@ -817,7 +857,8 @@ def _derived_preview(preview: Any) -> str:
     return redact_derived_text(text)
 
 
-def _list_recent_sessions(persistence, limit: int, current_session_id: str | None = None, link_profile: str | None = None) -> str:
+def _list_recent_sessions(persistence, limit: int, current_session_id: str | None = None, link_profile: str | None = None,
+                          scope: Optional[_OwnerScope] = None) -> str:
     """Browse shape: metadata for the most recent sessions (no LLM, no FTS5)."""
     def _browse():
         # Never use the rich session listing ordered by last activity here: it walks every
@@ -827,7 +868,8 @@ def _list_recent_sessions(persistence, limit: int, current_session_id: str | Non
         # cooperative SQLite VM cancellation deadline.
         sessions = persistence.sessions.list_recent_sessions(RecentBrowseQuery(
             limit=limit + 15,  # extra so we can skip current / compression roots
-            exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=3.0))
+            exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=3.0,
+            user_id=scope.user_id if scope else None))
         current_root, has_compression_hop = (
             _resolve_to_parent(persistence, current_session_id) if current_session_id else (None, False))
         # Compression continuation: the root was summarised into the live child, so hide
@@ -952,6 +994,9 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     query with a session_id searches inside that session instead of reading it whole."""
     sid = session_id.strip() if isinstance(session_id, str) else ""
     has_query = isinstance(query, str) and bool(query.strip())
+    scope = _owner_scope(current_session_id)
+    if sid and scope and not scope.allows(persistence, sid):
+        return _not_found(sid)  # same error as a missing id: existence is not revealed
     if sid and around_message_id is not None:
         return _scroll(persistence, sid, around_message_id, window, current_session_id)
     if sid and not has_query:
@@ -959,7 +1004,7 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     # Browse lists enough recent sessions to pick from; discovery returns a few ranked hits.
     limit = _clamp_int(limit, 3 if has_query else 10, 1, 10)
     if not has_query:
-        return _list_recent_sessions(persistence, limit, current_session_id, link_profile=profile)
+        return _list_recent_sessions(persistence, limit, current_session_id, link_profile=profile, scope=scope)
     sort_norm = sort.strip().lower() if isinstance(sort, str) else None
     try:
         after_ts, before_ts = _parse_iso_bound(after), _parse_iso_bound(before)
@@ -974,7 +1019,7 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     return _discover(
         persistence=persistence, query=query.strip(), limit=limit, sort=sort_norm, role_filter=roles, detail=detail,
         current_session_id=current_session_id, link_profile=profile, after_ts=after_ts, before_ts=before_ts,
-        exclude_session_ids=_normalize_exclude_session_ids(exclude_session_ids))
+        exclude_session_ids=_normalize_exclude_session_ids(exclude_session_ids), scope=scope)
 
 
 def session_search(query: str = "", role_filter: str | None = None, limit: int | None = None, db=None,

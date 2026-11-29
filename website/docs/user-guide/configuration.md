@@ -1258,6 +1258,15 @@ automatically requeue the message because doing so without durable ordering and
 idempotency could process it twice. Non-positive values use the 5-second
 default.
 
+## Per-User Session Isolation
+
+When several people share one profile (for example a company-wide Feishu agent), set `sessions.isolate_by_user: true` in `config.yaml`. The `session_search` tool then returns only sessions owned by the person who sent the current message: browse lists their sessions, discovery searches only their messages, and reading, scrolling or searching inside another person's session id fails with the same "not found" error as a nonexistent id. The live session is always readable. Sessions without a recorded owner (created before the gateway recorded senders) are hidden, and a turn with no single identifiable sender (CLI, cron, or several senders folded into one turn) sees only its own live session. Off by default.
+
+```yaml
+sessions:
+  isolate_by_user: true
+```
+
 ## Gateway SessionDB Loop Guard
 
 A debugging aid for gateway stalls: a synchronous `state.db` read or write on the
