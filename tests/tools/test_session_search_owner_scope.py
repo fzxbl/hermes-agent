@@ -65,8 +65,9 @@ def test_read_other_users_session_looks_missing(store):
     out = _call(db, session_id="s_b")
     assert out["success"] is False and "not found" in out["error"]
     assert out["error"] == _call(db, session_id="s_nope")["error"].replace("s_nope", "s_b")
-    assert _call(db, session_id="s_b", around_message_id=1)["success"] is False
-    assert _call(db, session_id="s_b", query="kubectl")["success"] is False
+    for extra in ({"around_message_id": 1}, {"query": "kubectl"}):
+        denied = _call(db, session_id="s_b", **extra)
+        assert denied["success"] is False and denied["error"] == out["error"]
     assert _call(db, session_id="s_a")["success"] is True
 
 
@@ -79,11 +80,12 @@ def test_legacy_null_owner_session_hidden(store):
 
 
 def _only_current(db):
-    assert _call(db)["results"] == []
+    browse = _call(db)
+    assert browse["success"] is True and browse["results"] == []
     assert _call(db, session_id="s_a")["success"] is False
     assert _call(db, session_id=CURRENT)["success"] is True
-    hits = _call(db, query="kubectl").get("results", [])
-    assert {r["session_id"] for r in hits} <= {CURRENT}
+    found = _call(db, query="kubectl")
+    assert found["success"] is True and {r["session_id"] for r in found["results"]} <= {CURRENT}
 
 
 def test_folded_turn_reads_only_current_session(store):
@@ -107,3 +109,44 @@ def test_isolation_off_keeps_upstream_behaviour(tmp_path, monkeypatch):
         clear_session_vars(tokens[0])
         ctx.__exit__(None, None, None)
         reset_hermes_home_override(token)
+
+
+def test_title_match_of_foreign_session_is_dropped(store):
+    db, tokens = store
+    db.sessions.set_title("s_b", "zorbulon rollout")
+    _as(tokens, "emp_a")
+    out = _call(db, query="zorbulon rollout")
+    assert out["success"] is True and out["results"] == []
+
+
+@pytest.fixture
+def mixed_lineage(store):
+    """P (emp_a, ended by a reset) whose child C belongs to emp_b, who sent the message that reset it."""
+    db, tokens = store
+    seed_session(db, "p_a", "feishu", user_id="emp_a", title="emp_a private plan", end_reason="session_reset")
+    (p_msg,) = seed_messages(db, "p_a", {"role": "user", "content": "secret quarterly kubectl plan"})
+    seed_session(db, "c_b", "feishu", user_id="emp_b", parent_session_id="p_a")
+    seed_messages(db, "c_b", {"role": "user", "content": "hello kubectl from b"})
+    _as(tokens, "emp_b")
+    return db, p_msg
+
+
+def test_scroll_never_rebinds_into_another_owners_lineage_parent(mixed_lineage):
+    db, p_msg = mixed_lineage
+    out = _call(db, session_id="c_b", around_message_id=p_msg)
+    assert out["success"] is False and "not found" in out["error"]
+    assert "secret quarterly" not in json.dumps(out) and "emp_a private" not in json.dumps(out)
+
+
+def test_in_session_search_skips_other_owners_lineage_parent(mixed_lineage):
+    db, _ = mixed_lineage
+    out = _call(db, session_id="c_b", query="kubectl")
+    assert out["success"] is True and "secret quarterly" not in json.dumps(out) and "p_a" not in json.dumps(out)
+
+
+def test_discover_does_not_name_another_owners_lineage_root(mixed_lineage):
+    db, _ = mixed_lineage
+    out = _call(db, query="kubectl")
+    assert out["results"] and "p_a" not in json.dumps(out) and "secret quarterly" not in json.dumps(out)
+    titled = _call(db, query="emp_a private plan")
+    assert titled["success"] is True and titled["results"] == []

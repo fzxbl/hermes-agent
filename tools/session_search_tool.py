@@ -145,6 +145,12 @@ def _owner_scope(current_session_id: Optional[str]) -> Optional[_OwnerScope]:
     return _OwnerScope(bound_session_env("HERMES_SESSION_ACTOR_ID"), current_session_id)
 
 
+def _shown_root(persistence, lineage_root: str, own_id: str, scope: Optional[_OwnerScope]) -> str:
+    """The lineage root a result may name: a root the scope does not allow (another sender's session
+    that this one was reset from) is replaced by ``own_id`` so its id and metadata never surface."""
+    return own_id if scope and not scope.allows(persistence, lineage_root) else lineage_root
+
+
 def _not_found(sid: str) -> str:
     return tool_error(f"session_id not found in this profile: {sid}", success=False)
 
@@ -453,7 +459,8 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
     if current_lineage_root and lineage_root == current_lineage_root and not _session_left_live_context(persistence, session_id):
         return None
     # Title-hit metadata also comes from the matched session, not the lineage root (#103184).
-    session_meta = _quiet(lambda: persistence.sessions.get(session_id) or persistence.sessions.get(lineage_root), None,
+    shown_root = _shown_root(persistence, lineage_root, session_id, scope)
+    session_meta = _quiet(lambda: persistence.sessions.get(session_id) or persistence.sessions.get(shown_root), None,
                           "get_session failed for title match %s", session_id)
     if session_meta is not None and session_meta.source in _HIDDEN_SESSION_SOURCES:
         return None
@@ -469,7 +476,7 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
         return [_shape_message(m, anchor_id=anchor, max_content_len=max_content_len, derived=True)
                 for m in (rows or fallback)]
     return {**_discovery_entry(
-        lineage_root, session_id=session_id,
+        shown_root, session_id=session_id,
         when=_format_timestamp(session_meta.started_at if session_meta else None),
         source=session_meta.source if session_meta else "unknown",
         model=(session_meta and session_meta.model) or "unknown",
@@ -686,7 +693,8 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         if hit is None:
             continue
         # Adaptive: only the top-ranked result is fully hydrated.
-        entry = _hydrate_hit(persistence, lineage_root, hit, "full" if detail == "full" or not results else "compact")
+        entry = _hydrate_hit(persistence, _shown_root(persistence, lineage_root, hit.session_id or lineage_root, scope), hit,
+                             "full" if detail == "full" or not results else "compact")
         if entry is not None:
             results.append(entry)
     for entry in results:
@@ -711,7 +719,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
 def _search_session(persistence, session_id: str, query: str, role_filter: Optional[list[str]], limit: int,
                     sort: Optional[str], detail: str, current_session_id: str | None = None,
                     profile: str | None = None, after_ts: Optional[int] = None,
-                    before_ts: Optional[int] = None) -> str:
+                    before_ts: Optional[int] = None, owner: Optional[_OwnerScope] = None) -> str:
     """Search-in-session shape: message search scoped in SQL to ``session_id``'s compression lineage.
 
     One result per matching message (no per-session dedup), each with a
@@ -724,6 +732,8 @@ def _search_session(persistence, session_id: str, query: str, role_filter: Optio
         return _read_scoped(persistence, session_id, profile)  # same not-found error + cross-profile hint
     scope = list(_quiet(lambda: persistence.lineage.lineage(session_id), (),
                         "compression lineage lookup failed for %s", session_id)) or [session_id]
+    if owner:  # a lineage can mix owners (a reset by another sender): search only the allowed sessions
+        scope = [sid for sid in scope if sid == session_id or owner.allows(persistence, sid)]
 
     def _search(scan_limit: int, **narrow):
         return _search_rows(persistence, query, role_filter, scan_limit, sort, after_ts, before_ts, **narrow)
@@ -930,7 +940,7 @@ def _snap_to_nearest(persistence, session_id: str, anchor: int, window: int, cur
 
 
 def _scroll(persistence, session_id: str, around_message_id: int, window: int = 5,
-            current_session_id: str | None = None) -> str:
+            current_session_id: str | None = None, scope: Optional[_OwnerScope] = None) -> str:
     """Scroll shape: a window centered on an anchor (no FTS5, no bookends)."""
     try:
         around_message_id = int(around_message_id)
@@ -954,6 +964,8 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
     if not messages and owning and owning != session_id:
         # Lineage rebind: the caller paired a parent session_id with a message id
         # living in a descendant — serve the owner's window transparently.
+        if scope and not scope.allows(persistence, owning):  # a lineage can mix owners: never rebind into theirs
+            return _not_found(session_id)
         rebind_view = _same_lineage(persistence, session_id, owning) and _quiet(
             lambda: persistence.messages.read_around(owning, around_message_id, window=window),
             None, "rebind get_messages_around failed: %s", with_exc=True)
@@ -998,7 +1010,7 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     if sid and scope and not scope.allows(persistence, sid):
         return _not_found(sid)  # same error as a missing id: existence is not revealed
     if sid and around_message_id is not None:
-        return _scroll(persistence, sid, around_message_id, window, current_session_id)
+        return _scroll(persistence, sid, around_message_id, window, current_session_id, scope)
     if sid and not has_query:
         return _read_scoped(persistence, sid, profile)
     # Browse lists enough recent sessions to pick from; discovery returns a few ranked hits.
@@ -1015,7 +1027,7 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     detail = "full" if isinstance(detail, str) and detail.strip().lower() == "full" else "adaptive"
     if sid:
         return _search_session(persistence, sid, query.strip(), roles, limit, sort_norm, detail, current_session_id,
-                               profile, after_ts=after_ts, before_ts=before_ts)
+                               profile, after_ts=after_ts, before_ts=before_ts, owner=scope)
     return _discover(
         persistence=persistence, query=query.strip(), limit=limit, sort=sort_norm, role_filter=roles, detail=detail,
         current_session_id=current_session_id, link_profile=profile, after_ts=after_ts, before_ts=before_ts,
