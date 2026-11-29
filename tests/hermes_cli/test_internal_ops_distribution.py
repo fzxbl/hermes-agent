@@ -33,10 +33,15 @@ def test_ops_distribution_installs_and_disables_personal_features(ops_home):
     feishu_tools = cfg["platform_toolsets"]["feishu"]
     assert feishu_tools
     assert "memory" not in feishu_tools and "session_search" not in feishu_tools
-    assert "cronjob" not in feishu_tools and "kanban" not in feishu_tools
+    assert "kanban" not in feishu_tools and "connections" not in feishu_tools
+    assert "cronjob" in feishu_tools  # admin-only: the internal-service plugin gates the tool per sender
     from hermes_cli.tools_config import CONFIGURABLE_TOOLSETS
 
-    assert set(feishu_tools) <= {key for key, _, _ in CONFIGURABLE_TOOLSETS}
+    known = {key for key, _, _ in CONFIGURABLE_TOOLSETS}
+    assert set(feishu_tools) <= known
+    disabled = cfg["agent"]["disabled_toolsets"]
+    assert set(disabled) == {"memory", "session_search", "kanban", "connections"} and set(disabled) <= known
+    assert cfg["kanban"]["dispatch_in_gateway"] is False
     assert {"hermes-lark-streaming", "internal-service"} <= set(cfg["plugins"]["enabled"])
 
     gateway = load_gateway_config()
@@ -71,3 +76,38 @@ def test_feishu_credentials_alone_would_trigger_auto_install(ops_home):
     cfg["plugins"]["disabled"] = ["feishu"]
     cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     assert feature_in_use(_feishu_row(), ops_home)
+
+
+_SESSION_COMMANDS = {"new", "reset", "resume", "sessions", "title", "stop", "retry", "undo", "help", "whoami"}
+
+
+@pytest.fixture()
+def feishu_registered():
+    """The hermes-lark-streaming plugin registers ``feishu`` at runtime; stand in for it."""
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    platform_registry.register(PlatformEntry(name="feishu", label="Feishu", adapter_factory=lambda cfg: None,
+                                             check_fn=lambda: True, source="plugin"))
+    yield
+    platform_registry.unregister("feishu")
+
+
+@pytest.mark.parametrize("chat_type", ["dm", "group"])
+def test_ops_slash_commands_are_admin_gated(ops_home, feishu_registered, chat_type):
+    from gateway.config import Platform, load_gateway_config
+    from gateway.session import SessionSource
+    from gateway.slash_access import policy_for_source
+
+    config = load_gateway_config()
+    extra = config.platforms[Platform("feishu")].extra
+    assert extra["allow_admin_from"] and extra["group_allow_admin_from"]
+    for key in ("user_allowed_commands", "group_user_allowed_commands"):
+        assert set(extra[key]) == _SESSION_COMMANDS and "cron" not in extra[key]
+
+    source = SessionSource(platform=Platform("feishu"), chat_id="oc_1", chat_type=chat_type, user_id="emp_1001")
+    policy = policy_for_source(config, source)
+    assert not policy.is_admin("emp_1001")
+    assert not policy.can_run("emp_1001", "approvals") and not policy.can_run("emp_1001", "cron")
+    assert policy.can_run("emp_1001", "new") and policy.can_run("emp_1001", "resume")
+    admin = next(iter(extra["allow_admin_from" if chat_type == "dm" else "group_allow_admin_from"]))
+    assert policy.can_run(admin, "approvals")

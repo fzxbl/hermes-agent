@@ -7,14 +7,15 @@ mcp: {forward_caller_identity: true}
 group_sessions_per_user: true
 thread_sessions_per_user: true
 # hermes-feishu 已随 Feishu 移出核心：未配置时 feishu 平台只会得到一个不存在的 "hermes-feishu"。
-# 这里写出网关默认（与 telegram 等平台未配置时的解析结果一致）并去掉 memory、session_search。
+# 这里写出网关默认（与 telegram 等平台未配置时的解析结果一致），去掉 memory、session_search、
+# connections（profile 级共享账号）；cronjob 保留，但 internal-service 插件只放行管理员。
 platform_toolsets:
   feishu:
     - browser
     - clarify
     - code_execution
     - computer_use
-    - connections
+    - cronjob
     - delegation
     - file
     - image_gen
@@ -24,6 +25,20 @@ platform_toolsets:
     - tts
     - vision
     - web
+# 兜底：即使 platform_toolsets 被改，这些工具集也不会出现在任何会话里。
+agent:
+  disabled_toolsets: [memory, session_search, kanban, connections]
+kanban: {dispatch_in_gateway: false}
+gateway:
+  platforms:
+    feishu:
+      extra:
+        # 上线前必须替换为真实的运维管理员工号；管理员可用全部斜杠命令与 cronjob 工具。
+        allow_admin_from: ["<运维管理员工号>"]
+        group_allow_admin_from: ["<运维管理员工号>"]
+        # 普通员工只能用会话类命令（/help、/whoami 始终可用）。不要加入 cron、approvals 等。
+        user_allowed_commands: [new, reset, resume, sessions, title, stop, retry, undo, help, whoami]
+        group_user_allowed_commands: [new, reset, resume, sessions, title, stop, retry, undo, help, whoami]
 plugins:
   enabled: [hermes-lark-streaming, internal-service]
   # 迁移逻辑（left_core_migration/platform_use.py）只认 platforms/feishu 与 feishu-platform；
