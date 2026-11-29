@@ -86,7 +86,8 @@ Hermes 上游是单用户设计（`gateway/owner_identity.py:2`："Hermes is sin
 | memories（MEMORY.md / USER.md） | 关闭记忆功能，不再产生 |
 | logs、cache、checkpoints | 留在本地（日志另外输出到 stdout 采集） |
 | `runtime/active_sessions.json`、`gateway.pid`、`gateway_state.json`、`processes.json` | 本地即可，接管后重建 |
-| cron `jobs.json`、kanban、hosted rooms | 本期不用，关闭 |
+| cron `jobs.json` | 保留，仅管理员可用（用户决定；internal-service 插件按斜杠命令管理员名单拦截 `cronjob_manage`，后续上移到控制面）。状态在 pod 本地，主备切换会丢，后续迁入共享存储 |
+| kanban、hosted rooms | 本期不用，关闭 |
 | pairing（配对审批文件） | 不用配对，改用飞书侧的可见范围或 allowlist 控制谁能用 |
 | `auth.json`、`.env` | 由 k8s Secret 注入 |
 
@@ -122,6 +123,8 @@ Hermes 上游是单用户设计（`gateway/owner_identity.py:2`："Hermes is sin
 - 运行时，发言人身份已经由 `gateway/session_context.py` 的 ContextVar（`HERMES_SESSION_ACTOR_ID` 等）传到工具层，排队的后续消息由 `scoped_turn_actor` 重新绑定。
 
 ### 6.8 沙盒（本期只留接口）
+
+- **沙盒就位前（用户决定）**：服务 profile 照常启用本地 `terminal`、`file`、`code_execution`，直接在 pod 上执行，M5 时迁到沙盒。已知风险：本地工具能读写共享 HERMES_HOME（其他员工的会话、`.env` 密钥、日志、配置、skills），按人隔离在 M5 前并不完整；详见 `deploy/internal/README.md`「已知风险」。
 
 - 沙盒产品未定，用户倾向兼容 E2B 协议的服务。本期不实现具体后端。
 - 接入方式确定为插件 `TerminalEnvironmentProvider`（`agent/terminal_env_provider.py:20`，文档 `website/docs/developer-guide/terminal-environment-plugin.md`），不改 core。文件工具会自动走同一个沙盒（`tools/file_tools.py:307`）。
