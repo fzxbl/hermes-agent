@@ -303,7 +303,8 @@ class SessionAuthority:
         store = authority_persistence(self)
         if store.sessions.get(sid) is None:
             from persistence.conversation.sessions import NewSession
-            store.sessions.create(NewSession(session_id=sid, source=source.platform.value))
+            store.sessions.create(NewSession(
+                session_id=sid, source=source.platform.value, user_id=source.user_id or None))
         return sid, entry.session_key
 
     def _publish_route(self, source, sid, route):

@@ -901,7 +901,9 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
         if new == old:
             return entry, None, []
         if store.sessions.get(new.session_id) is None:
-            store.sessions.create(NewSession(session_id=new.session_id, source=chat_source.platform.value))
+            store.sessions.create(NewSession(
+                session_id=new.session_id, source=chat_source.platform.value,
+                user_id=chat_source.user_id or None))
         # An admission that reserved the old route before this rotation commits after it.
         authority.rotated_owners[old.session_id] = session_key
         return entry, new, store.admissions.rehome_queued(
