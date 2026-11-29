@@ -275,6 +275,27 @@ def _resolve_identity_header(server_name: str, config: dict):
     return (name.strip(), value)
 
 
+def caller_identity_meta() -> Optional[dict[str, str]]:
+    """Trusted per-turn sender for MCP request ``_meta`` (``mcp.forward_caller_identity``), or None
+    when off. Read on the agent thread: the values are session ContextVars, unset on the MCP loop.
+    No bound platform (cron, background, CLI) is ``system``; a bound turn with no single sender
+    (folded multi-speaker) is ``unattributed``."""
+    from hermes_cli.config import cfg_get, load_config_readonly
+    if cfg_get(load_config_readonly(), "mcp", "forward_caller_identity", default=False) is not True:
+        return None
+    from gateway.session_context import bound_session_env
+    if not bound_session_env("HERMES_SESSION_PLATFORM"):
+        user_id = "system"
+    else:
+        user_id = bound_session_env("HERMES_SESSION_ACTOR_ID") or "unattributed"
+    from hermes_cli.profiles import get_active_profile_name
+    return {
+        "hermes/user_id": user_id,
+        "hermes/session_id": bound_session_env("HERMES_SESSION_ID"),
+        "hermes/service": bound_session_env("HERMES_SESSION_PROFILE") or get_active_profile_name(),
+    }
+
+
 def _apply_identity_header(server_name: str, config: dict, headers: dict) -> dict:
     """Merge the identity header into ``headers`` in place; an explicit entry of the same name (any
     casing) wins — never silently override user config."""

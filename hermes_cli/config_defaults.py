@@ -530,11 +530,11 @@ DEFAULT_CONFIG = {
         # re-sends the full prefix) — costly on long-context models. When false the watcher still
         # detects the change and prints /reload-mcp guidance.
         "auto_reload_on_config_change": True,
-        # Max MCP servers connected (and their stdio child trees spawned) at once per discovery
-        # pass — at boot, on /reload-mcp and on the config watcher's reconcile. Unbounded, a config
-        # with N servers spawns N process trees in the same instant (RAM/CPU spike, 429 fan-out on
-        # multi-profile fleets). 0 = unlimited.
+        # Max MCP servers connected at once per discovery pass (boot, /reload-mcp, config watcher);
+        # unbounded, N servers spawn N stdio trees in one instant (RAM/CPU spike, 429 fan-out). 0 = unlimited.
         "discovery_concurrency": 4,
+        # Send the turn's sender (hermes/user_id, hermes/session_id, hermes/service) in every MCP tool call's _meta, to ALL servers.
+        "forward_caller_identity": False,
     },
     # Tool-output truncation. max_bytes: terminal_tool output cap in chars (head+tail kept; 50_000 ≈
     # 12-15K tokens). max_lines: max `limit` one read_file call may request before clamping.

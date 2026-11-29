@@ -479,6 +479,23 @@ mcp_servers:
 
 An explicit entry in the server's `headers` mapping with the same name (any casing) always wins; the identity header never overrides your own header config. Invalid `identity_header` blocks are warned about and ignored — they never block the server from connecting. On stdio servers the key is ignored with a warning (stdio transports have no headers).
 
+## Forwarding the caller's identity
+
+When many people share one Hermes profile (for example a company Feishu agent), an MCP server can't otherwise tell who triggered a tool call. Set `mcp.forward_caller_identity` to send the turn's sender in the request `_meta` of every MCP tool call. It defaults to off.
+
+```yaml
+mcp:
+  forward_caller_identity: true
+```
+
+`_meta` carries three keys, set by Hermes and never by the model (tool arguments are left untouched):
+
+- `hermes/user_id`: the sender's id. `system` when the call is not part of a messaging-gateway turn (cron, background work, CLI); `unattributed` when the turn has no single sender (folded multi-speaker turns).
+- `hermes/session_id`: the current session id.
+- `hermes/service`: the active profile name.
+
+Enabling it sends the employee id to **every** configured MCP server, including third-party ones, so turn it on only when all of them are trusted with that identifier.
+
 ## Basic configuration reference
 
 Hermes reads MCP config from `~/.hermes/config.yaml` under `mcp_servers`.
