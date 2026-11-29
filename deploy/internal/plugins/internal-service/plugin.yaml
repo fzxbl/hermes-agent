@@ -1,6 +1,6 @@
 name: internal-service
 version: 1.0.0
-description: "Internal service guardrails: blocks skill creation/editing and appends a per-tool-call audit record naming the employee."
+description: "Internal service guardrails: blocks skill creation/editing, limits scheduled tasks to admins and appends a per-tool-call audit record naming the employee."
 author: "internal"
 provides_hooks:
   - pre_tool_call
