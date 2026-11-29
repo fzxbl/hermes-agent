@@ -117,7 +117,7 @@ Hermes 上游是单用户设计（`gateway/owner_identity.py:2`："Hermes is sin
 ### 6.7 飞书接入与身份
 
 - 飞书已于 2026-11-24 移出 core（commit `cad3ea20c7`），成为官方插件 `NousResearch/hermes-official-plugins` 的 `feishu/`（catalog 固定 sha `5704038b05eb`）。不把飞书搬回 core。
-- 流式卡片插件 `hermes-lark-streaming`（内部 fork：github.com/fzxbl/hermes-lark-streaming，本地 `/home/tchang/repos/hermes-lark-streaming`）继承官方飞书适配器。它目前写死 `from plugins.platforms.feishu import adapter`，这个模块在 `internal` 上已不存在。**处理方式（用户决定：依赖外部、不复制代码）**：fork 在 `plugin.yaml` 声明 `requires_plugins: [feishu]`，让官方插件先加载；运行时从平台注册表取官方插件注册的 `feishu` 适配器类及其所在模块，作为基类和工具函数来源，再以同名 `feishu` 重新注册（注册表"后注册者生效"，`gateway/platform_registry.py:464`）。旧版 Hermes（core 自带飞书）保留原导入路径作为回退。
+- 流式卡片插件 `hermes-lark-streaming`（内部 fork：github.com/fzxbl/hermes-lark-streaming，本地 `/home/tchang/repos/hermes-lark-streaming`）继承官方飞书适配器。它目前写死 `from plugins.platforms.feishu import adapter`，这个模块在 `internal` 上已不存在。**处理方式（用户决定：复制源码）**：用脚本把官方插件 `feishu/` 目录按固定 sha 原样复制进 fork 的 `hermes_lark_streaming/_vendor/feishu/`，记录来源 sha，复制后不手改；fork 改为从包内导入，成为唯一注册 `feishu` 平台的插件。不安装官方 `feishu` 插件，服务 profile 要阻止飞书离开 core 时的自动安装迁移。官方插件更新时用同一脚本换 sha 重新同步。
 - **员工 ID（用户决定：沿用现状）**：官方适配器 `_resolve_sender_profile` 已经优先把 `sender_id.user_id`（员工 ID）填进 `SessionSource.user_id`，拿不到时回退为 open_id，`user_id_alt` 为 union_id。本期不改这一行为。飞书应用需开通 `contact:user.employee_id:readonly` 权限，才能拿到员工 ID。
 - 运行时，发言人身份已经由 `gateway/session_context.py` 的 ContextVar（`HERMES_SESSION_ACTOR_ID` 等）传到工具层，排队的后续消息由 `scoped_turn_actor` 重新绑定。
 
@@ -181,7 +181,7 @@ Hermes 上游是单用户设计（`gateway/owner_identity.py:2`："Hermes is sin
 - core 补丁限定在：`persistence_assembly.py` 的 provider 登记、session 创建时写入 user_id、会话读取入口的用户过滤、MCP `meta` 透传、热更新接口、空闲自动开新会话。每处补丁保持小而集中，配测试。
 - 每次合并 `main` 后跑后端契约测试和隔离 E2E 测试。
 - 选主包装进程在 Hermes 之外，不受上游合并影响。
-- 飞书插件 fork 是长期维护成本：上游插件（`NousResearch/hermes-official-plugins` 的 `feishu/`，catalog 标为 official，见 `plugin-catalog/feishu.yaml`）每次更新后要把内部改动（user_id 取值）合过去。内部改动应尽量小，最好只是 user_id 映射这一处。
+- 飞书 fork 是长期维护成本：它内置官方 `feishu` 插件源码（固定 sha），官方更新时用同步脚本换 sha 重新复制；内部改动只写在 fork 自己的模块里，不改 vendored 文件，同步才不会冲突。
 
 ## 10. 留给实施者决定
 

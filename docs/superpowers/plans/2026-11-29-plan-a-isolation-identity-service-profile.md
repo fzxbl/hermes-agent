@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 在现有 sqlite 单 pod 部署上，让同一个服务 profile 里的员工互相看不到对方的会话，MCP 调用带上员工身份，并提供开箱即用的运维服务 profile 和能在 `internal` 上运行的飞书流式插件。
+**Goal:** 在现有 sqlite 单 pod 部署上，让同一个服务 profile 里的员工互相看不到对方的会话，MCP 调用带上员工身份，并提供开箱即用的运维服务 profile 和能在 `internal` 上运行的飞书流式插件（内置官方飞书适配器源码）。
 
-**Architecture:** core 只打小补丁，全部受新配置键控制，默认关闭（上游行为不变、上游测试不受影响），服务 profile 打开它们。审计日志和禁写技能放在 `deploy/internal/` 下的内部插件里，不进 `plugins/`。飞书流式插件在它自己的仓库里改为运行时从官方 `feishu` 插件取基类。
+**Architecture:** core 只打小补丁，全部受新配置键控制，默认关闭（上游行为不变、上游测试不受影响），服务 profile 打开它们。审计日志和禁写技能放在 `deploy/internal/` 下的内部插件里，不进 `plugins/`。飞书流式插件在它自己的仓库里内置官方飞书插件源码，不再依赖 core 或官方插件。
 
 **Tech Stack:** Python 3.11+，Hermes persistence 协议 + sqlite 后端，MCP SDK `mcp==2.3.0`（`ClientSession.call_tool(..., meta=...)`），Hermes 插件 API，pytest via `scripts/run_tests.sh`。
 
@@ -28,7 +28,7 @@
 2. **补丁上线前创建的旧会话**（`user_id` 为 NULL）：开启隔离后对任何人都不可见（fail closed），不能因为 NULL 而"谁都能看"。→ Task 2 契约测试、Task 3。
 3. **压缩续接出来的子会话**：继承父会话 `user_id`，owner 仍能搜到。→ Task 2 契约测试。
 4. **没有 gateway 发言人的轮次**（cron、后台任务、CLI）：隔离开启时 `session_search` 只读当前会话；MCP `hermes/user_id` 为 `"system"`。→ Task 3、Task 5。
-5. **没装官方 `feishu` 插件**：流式插件加载时报一条明确的错误（提示 `hermes plugins install feishu`），而不是 ImportError 堆栈。→ Task 8。
+5. **官方 `feishu` 插件被自动装上**：飞书离开 core 时的迁移逻辑会给"在用飞书"的 profile 自动安装官方 `feishu` 插件（`hermes_cli/left_core_migration/`），它与 fork 都注册 `feishu` 平台，谁生效取决于加载顺序。服务 profile 必须阻止自动安装，且只有 fork 注册 `feishu`。→ Task 7 测试、Task 8 冒烟。
 
 ---
 
@@ -286,7 +286,8 @@ thread_sessions_per_user: true
 platform_toolsets:
   feishu: [...]                    # 以 hermes-feishu 默认集合为基础，去掉 memory、session_search
 plugins:
-  enabled: [feishu, hermes-lark-streaming, internal-service]
+  enabled: [hermes-lark-streaming, internal-service]
+  disabled: [feishu]               # 阻止官方 feishu 插件被自动安装/加载；确切键名见下方 Step 1 第二个测试
 ```
 
 - [ ] **Step 1: 写失败测试**：用本地目录安装该 distribution 到临时 HERMES_HOME 下的新 profile，然后在该 profile 作用域内 `load_config()`：
@@ -298,6 +299,11 @@ def test_ops_distribution_installs_and_disables_personal_features():
     assert cfg["skills"]["creation_nudge_interval"] == 0 and cfg["curator"]["enabled"] is False
     assert cfg["sessions"]["isolate_by_user"] is True and cfg["mcp"]["forward_caller_identity"] is True
     assert "memory" not in cfg["platform_toolsets"]["feishu"] and "session_search" not in cfg["platform_toolsets"]["feishu"]
+
+def test_ops_profile_does_not_auto_install_official_feishu():
+    # 用 hermes_cli/left_core_migration 的判定函数（platform_use.py:253 的 feishu 行、rows.py:294）对安装后的 profile 求值
+    # 期望：feishu 不被判为"需要自动安装"。若 `disabled: [feishu]` 不够，按 platform_use.py 认的键（platforms/feishu 或 feishu-platform）改模板，直到本测试通过
+    assert not official_feishu_auto_install_due(profile_home)
 ```
 
 - [ ] **Step 2: 运行，确认失败** `scripts/run_tests.sh tests/hermes_cli/test_internal_ops_distribution.py`
@@ -307,46 +313,42 @@ def test_ops_distribution_installs_and_disables_personal_features():
 
 ---
 
-### Task 8（仓库 `/home/tchang/repos/hermes-lark-streaming`，分支 `feat/local-patches`）：从官方 feishu 插件取基类
+### Task 8（仓库 `/home/tchang/repos/hermes-lark-streaming`，分支 `feat/local-patches`）：内置官方飞书适配器源码
 
-在该仓库内执行，遵守它自己的 `AGENTS.md`（不 monkey-patch、不写宿主源码），测试用 `python -m pytest tests -q`、`ruff`、`mypy`。与 Task 1–7 无依赖，可并行。
+用户决定：把官方 `feishu` 插件源码复制进 fork，fork 成为自带完整飞书适配器的单一插件，不再依赖 `plugins.platforms.feishu`，也不安装官方 `feishu` 插件。在该仓库内执行，遵守它自己的 `AGENTS.md`，测试用 `python -m pytest tests -q`、`ruff`、`mypy`。与 Task 1–7 无依赖，可并行。
 
 **Files:**
-- Create: `hermes_lark_streaming/host.py`
-- Modify: `hermes_lark_streaming/adapter.py:14,25`（类改为由基类构造）
-- Modify: `hermes_lark_streaming/plugin.py:35` 起的 `register`
-- Modify: `hermes_lark_streaming/sender.py`（5 处 `builtin.` 引用改为从 `host.feishu_module()` 取）
-- Modify: `plugin.yaml`（加 `requires_plugins: [feishu]`）
-- Modify: `tests/test_native_platform.py`（`builtin` 来源改为 fake 模块）
-- Test: `tests/test_host_resolution.py`（新建）
+- Create: `scripts/vendor_feishu.py`：参数 `--sha <commit>`，从 `https://github.com/NousResearch/hermes-official-plugins` 取 `feishu/` 目录（不含 `tests/`、`pytest.ini`、`.gitignore`），整目录替换 `hermes_lark_streaming/_vendor/feishu/`，并写 `hermes_lark_streaming/_vendor/feishu/VENDORED`（两行：`repo=...`、`sha=...`）。保留上游 `LICENSE`（MIT）。
+- Create: `hermes_lark_streaming/_vendor/__init__.py`（空）和 `hermes_lark_streaming/_vendor/feishu/**`（由脚本生成，首次用 sha `5704038b05eb6ff476036b2eef03c02aed6a91c6`，即 `plugin-catalog/feishu.yaml` 固定的版本）。**复制后不手改其中任何文件**；内部改动只写在 fork 自己的模块里。
+- Modify: `hermes_lark_streaming/adapter.py:14`、`hermes_lark_streaming/plugin.py:35`、`hermes_lark_streaming/sender.py`：`from plugins.platforms.feishu import adapter as builtin` 改为 `from ._vendor.feishu import adapter as builtin`（plugin.py 里用 `from ._vendor.feishu import adapter as builtin` 的包内相对写法同理）。
+- Modify: `plugin.yaml`：`requires_hermes: ">=0.23.4"`（与官方插件一致），`python_dependencies` 合并官方的 `lark-oapi>=1.7.5,<2`、`qrcode>=7.4.2,<8`；`pyproject.toml` 依赖同步。
+- Modify: `pyproject.toml` / ruff / mypy 配置：排除 `hermes_lark_streaming/_vendor/`。
+- Modify: `.github/workflows/test.yml`：Hermes 测试矩阵换成不再自带飞书的版本（含 `internal` 分支对应的上游提交），去掉 0.22.x。
+- Modify: `README.md`、`README.en.md`：说明本插件已内置飞书适配器，**不要同时安装官方 `feishu` 插件**；如何用 `scripts/vendor_feishu.py --sha` 同步上游。
+- Test: `tests/test_vendored_feishu.py`（新建）；更新 `tests/test_native_platform.py` 里对 `builtin` 的引用。
 
 **Interfaces:**
-- Produces:
-  - `host.feishu_module() -> types.ModuleType`：首次调用时解析并缓存。顺序：① `gateway.platform_registry.platform_registry.get("feishu")` 存在、`source == "plugin"`、且 `adapter_factory.__module__` 不在 `hermes_lark_streaming` 包内 → `sys.modules[adapter_factory.__module__]`；② `importlib.import_module("plugins.platforms.feishu.adapter")`（core 自带飞书的旧版 Hermes）；③ 都失败 → `RuntimeError("hermes-lark-streaming needs the official feishu plugin: run `hermes plugins install feishu` and enable it")`。
-  - `host.reset_for_tests() -> None`：清缓存。
-  - `adapter.build_adapter_class(base: type) -> type`：返回 `FeishuStreamingAdapter(base)`；现有类体移进 `StreamingAdapterMixin`，`build_adapter_class` 用 `type("FeishuStreamingAdapter", (StreamingAdapterMixin, base), {...})` 组合，类属性 `SUPPORTS_NATIVE_STREAMING`、`SUPPORTS_MESSAGE_EDITING` 保留。
-  - `register(ctx)`：先 `host.feishu_module()`，再用 `build_adapter_class(module.FeishuAdapter)` 作为 `adapter_factory`，`check_fn` / `ensure_deps_fn` / `_load_settings` 都取自该模块，以 `name="feishu"` 注册（注册表后注册者生效，`gateway/platform_registry.py:464`）。
+- Produces: `hermes_lark_streaming._vendor.feishu.adapter`（官方模块原样），fork 的 `register(ctx)` 以 `name="feishu"` 注册 `FeishuStreamingAdapter`（基类为 vendored `FeishuAdapter`），`check_fn` / `ensure_deps_fn` / `_load_settings` 均取自 vendored 模块。
 
 - [ ] **Step 1: 写失败测试**
 
 ```python
-def test_resolves_official_plugin_module_from_registry():
-    fake = make_fake_feishu_module("hermes_plugins.platforms__feishu.adapter")   # 含 FeishuAdapter、feishu_deps_present 等名字
-    register_fake_entry("feishu", adapter_factory=fake.FeishuAdapter, source="plugin")
-    assert host.feishu_module() is fake
+def test_adapter_imports_without_core_feishu(monkeypatch):
+    monkeypatch.setitem(sys.modules, "plugins.platforms.feishu", None)   # 模拟 core 已无飞书
+    mod = importlib.reload(importlib.import_module("hermes_lark_streaming.adapter"))
+    assert mod.builtin.__name__ == "hermes_lark_streaming._vendor.feishu.adapter"
+    assert issubclass(mod.FeishuStreamingAdapter, mod.builtin.FeishuAdapter)
 
-def test_falls_back_to_core_module_on_old_hermes():   # 注册表无 feishu、sys.modules 注入 plugins.platforms.feishu.adapter → 返回它
-def test_missing_official_plugin_raises_install_hint():
-    with pytest.raises(RuntimeError, match="hermes plugins install feishu"):
-        host.feishu_module()
-def test_ignores_own_registration():                  # 注册表里是本插件自己的类 → 不把自己当基类
-def test_built_class_subclasses_official_adapter():
-    cls = build_adapter_class(fake.FeishuAdapter)
-    assert issubclass(cls, fake.FeishuAdapter) and cls.SUPPORTS_NATIVE_STREAMING is True
+def test_vendored_marker_records_source():
+    text = (PKG / "_vendor" / "feishu" / "VENDORED").read_text()
+    assert "repo=https://github.com/NousResearch/hermes-official-plugins" in text and "sha=" in text
+
+def test_register_registers_feishu_platform_once():   # 用 tests/test_native_platform.py 现有的 ctx 假对象；register 后 register_platform 只被调一次且 name == "feishu"
 ```
 
-- [ ] **Step 2: 运行，确认失败** `python -m pytest tests/test_host_resolution.py -q`
-- [ ] **Step 3: 实现** 上述接口，改 `adapter.py`、`plugin.py`、`sender.py`、`plugin.yaml`、`tests/test_native_platform.py`。
-- [ ] **Step 4: 全量验证** `python -m pytest tests -q && python -m ruff check hermes_lark_streaming tests scripts __init__.py && python -m mypy hermes_lark_streaming scripts`，全部通过。
-- [ ] **Step 5: 真机冒烟（手工）**：在装了 `internal` 分支 Hermes 的临时 HERMES_HOME 里 `hermes plugins install feishu`，安装本插件，启动 gateway，日志出现 `Platform 'feishu' re-registered (was plugin, now plugin)` 且飞书私聊能收到流式卡片回复。
-- [ ] **Step 6: 提交** `fix: resolve the Feishu base adapter from the official feishu plugin`
+- [ ] **Step 2: 运行，确认失败** `python -m pytest tests/test_vendored_feishu.py -q`
+- [ ] **Step 3: 写 `scripts/vendor_feishu.py` 并以 sha `5704038b05eb6ff476036b2eef03c02aed6a91c6` 运行一次**；单独提交 vendored 目录 `chore: vendor official feishu plugin @5704038b05eb`，方便以后看同步 diff。
+- [ ] **Step 4: 改导入、`plugin.yaml`、依赖、lint 排除、CI 矩阵、README**
+- [ ] **Step 5: 全量验证** `python -m pytest tests -q && python -m ruff check hermes_lark_streaming tests scripts __init__.py && python -m mypy hermes_lark_streaming scripts`，全部通过。
+- [ ] **Step 6: 真机冒烟（手工）**：在装了 `internal` 分支 Hermes 的临时 HERMES_HOME 里只安装本插件（不装官方 `feishu`），profile 配置带 Task 7 的 `plugins.disabled` 设置；启动 gateway，确认日志里 `feishu` 平台只注册一次、没有自动安装官方 `feishu` 插件，飞书私聊能收到流式卡片回复。
+- [ ] **Step 7: 提交** `feat!: ship the Feishu adapter in-package instead of importing core's`
