@@ -31,8 +31,11 @@ def test_ids_owned_by_includes_ended_and_archived(backend, scope_a):
     store = backend.open(scope_a)
     _create(store, "s_ended", "emp_a")
     store.sessions.end(SessionId("s_ended"), "cli_close")
+    _create(store, "s_archived", "emp_a")
+    store.sessions.set_archived(SessionId("s_archived"), True)
+    assert store.sessions.get(SessionId("s_archived")).archived is True
     _create(store, "s_live", "emp_a")
-    assert set(store.sessions.ids_owned_by("emp_a")) == {"s_ended", "s_live"}
+    assert set(store.sessions.ids_owned_by("emp_a")) == {"s_ended", "s_archived", "s_live"}
 
 
 def test_ids_owned_by_includes_compression_child(backend, scope_a):
@@ -47,6 +50,7 @@ def test_recent_browse_filters_by_owner(backend, scope_a):
     store = backend.open(scope_a)
     _create_with_message(store, "s_a1", "emp_a")
     _create_with_message(store, "s_b1", "emp_b")
+    _create_with_message(store, "s_null", None)
     rows = store.sessions.list_recent_sessions(RecentBrowseQuery(limit=10, user_id="emp_a"))
     assert [r.session_id for r in rows] == ["s_a1"]
     assert len(store.sessions.list_recent_sessions(RecentBrowseQuery(limit=10, user_id=""))) == 0
