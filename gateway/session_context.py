@@ -8,7 +8,10 @@ other's routing ids.  ``get_session_env`` is a drop-in for ``os.getenv``.
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, Iterator
+
+from hermes_cli.profiles import get_active_profile_name
 
 # "Never set here" (falls back to os.environ for CLI/cron) vs "" = explicitly cleared (no fallback).
 _UNSET: Any = object()
@@ -239,6 +242,33 @@ def bound_session_env(name: str) -> str:
     *name*, so a caller outside a turn never reads the process's (or another session's) values."""
     value = _bound_session_value(name)
     return "" if value is _UNSET else value
+
+
+@dataclass(frozen=True)
+class CallerIdentity:
+    """Who the running tool call acts for: the one rule MCP ``_meta`` and audit records share."""
+
+    user_id: str
+    user_name: str
+    session_id: str
+    service: str
+
+
+def turn_caller_identity() -> CallerIdentity:
+    """The trusted sender of this context's turn. No bound platform (cron, background, CLI) is
+    ``system``; a bound turn with no single sender (folded multi-speaker) is ``unattributed``. The
+    service is the bound profile, else the profile ``HERMES_HOME`` names (a single-profile gateway
+    binds none)."""
+    if not bound_session_env("HERMES_SESSION_PLATFORM"):
+        user_id = "system"
+    else:
+        user_id = bound_session_env("HERMES_SESSION_ACTOR_ID") or "unattributed"
+    return CallerIdentity(
+        user_id=user_id,
+        user_name=bound_session_env("HERMES_SESSION_ACTOR_NAME"),
+        session_id=bound_session_env("HERMES_SESSION_ID"),
+        service=bound_session_env("HERMES_SESSION_PROFILE") or get_active_profile_name(),
+    )
 
 
 def get_session_env(name: str, default: str = "") -> str:
