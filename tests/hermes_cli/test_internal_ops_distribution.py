@@ -33,6 +33,10 @@ def test_ops_distribution_installs_and_disables_personal_features(ops_home):
     feishu_tools = cfg["platform_toolsets"]["feishu"]
     assert feishu_tools
     assert "memory" not in feishu_tools and "session_search" not in feishu_tools
+    assert "cronjob" not in feishu_tools and "kanban" not in feishu_tools
+    from hermes_cli.tools_config import CONFIGURABLE_TOOLSETS
+
+    assert set(feishu_tools) <= {key for key, _, _ in CONFIGURABLE_TOOLSETS}
     assert {"hermes-lark-streaming", "internal-service"} <= set(cfg["plugins"]["enabled"])
 
     gateway = load_gateway_config()

@@ -16,7 +16,8 @@ hermes profile install deploy/internal/profiles/ops --name ops
 # 2. 把 internal-service 插件放进该 profile 的用户插件目录
 cp -r deploy/internal/plugins/internal-service ~/.hermes/profiles/ops/plugins/
 
-# 3. 安装飞书平台插件 hermes-lark-streaming（内部 fork，独立仓库），
+# 3. 安装飞书平台插件 hermes-lark-streaming（内部 fork，独立仓库：
+#    https://github.com/fzxbl/hermes-lark-streaming，装入该 profile 的 plugins 目录），
 #    它自己注册 feishu 平台。不要安装官方 feishu 插件。
 ```
 
@@ -39,6 +40,8 @@ cp -r deploy/internal/plugins/internal-service ~/.hermes/profiles/ops/plugins/
 | `plugins.disabled` 含 `platforms/feishu`、`feishu-platform` | 阻止 Feishu 迁移逻辑自动安装官方 feishu 插件（它只认这两个键，裸 `feishu` 不够） |
 
 关于 `platform_toolsets.feishu`：`hermes-feishu` 已随 Feishu 移出核心，未配置时 feishu 平台只会解析到一个不存在的 `hermes-feishu`。模板因此写出网关默认工具集（与 telegram 等平台未配置时一致），去掉 `memory` 与 `session_search`；需要裁剪（如 `browser`、`tts`、`computer_use`）直接改这个列表。
+
+本部署不使用 cron：模板的工具集不含 `cronjob`，因为定时任务状态存放在 pod 本地的 `jobs.json`（设计文档 §6.4：cron、kanban、hosted rooms 本期关闭）。
 
 另外 `skills.creation_nudge_interval: 0`、`auxiliary.background_review.enabled: false`、`curator.enabled: false` 关闭自动创建/整理技能；`internal-service` 插件同时硬性拦截 `skill_manage`。
 

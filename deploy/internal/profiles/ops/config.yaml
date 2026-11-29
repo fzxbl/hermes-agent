@@ -15,7 +15,6 @@ platform_toolsets:
     - code_execution
     - computer_use
     - connections
-    - cronjob
     - delegation
     - file
     - image_gen
