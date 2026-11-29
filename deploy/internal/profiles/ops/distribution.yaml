@@ -1,0 +1,4 @@
+name: ops
+version: 0.1.0
+description: 内部运维服务 profile：飞书接入、按用户隔离、关闭个人化功能
+author: internal

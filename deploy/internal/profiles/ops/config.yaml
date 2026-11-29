@@ -1,0 +1,32 @@
+memory: {memory_enabled: false, user_profile_enabled: false, nudge_interval: 0}
+skills: {creation_nudge_interval: 0}
+auxiliary: {background_review: {enabled: false}}
+curator: {enabled: false}
+sessions: {isolate_by_user: true}
+mcp: {forward_caller_identity: true}
+group_sessions_per_user: true
+thread_sessions_per_user: true
+# hermes-feishu 已随 Feishu 移出核心：未配置时 feishu 平台只会得到一个不存在的 "hermes-feishu"。
+# 这里写出网关默认（与 telegram 等平台未配置时的解析结果一致）并去掉 memory、session_search。
+platform_toolsets:
+  feishu:
+    - browser
+    - clarify
+    - code_execution
+    - computer_use
+    - connections
+    - cronjob
+    - delegation
+    - file
+    - image_gen
+    - skills
+    - terminal
+    - todo
+    - tts
+    - vision
+    - web
+plugins:
+  enabled: [hermes-lark-streaming, internal-service]
+  # 迁移逻辑（left_core_migration/platform_use.py）只认 platforms/feishu 与 feishu-platform；
+  # 裸 "feishu" 不够，但保留它以便插件加载器也按名称屏蔽官方插件。
+  disabled: [feishu, platforms/feishu, feishu-platform]
