@@ -554,6 +554,7 @@ class SessionListingMixin:
         candidates = [
             row for row in table.values()
             if not row["archived"] and not row["hidden"] and row["model_config"].get("_delegate_from") is None and row["source"] not in query.exclude_sources
+            and (query.user_id is None or (query.user_id != "" and row["user_id"] == query.user_id))
         ]
         candidates.sort(key=lambda row: (activity_or_start(row), row["started_at"], row["session_id"]), reverse=True)
         children: dict[str, list[str]] = {}
@@ -578,6 +579,13 @@ class SessionListingMixin:
         ranked.sort(key=lambda item: (*recency_key(item[0]), item[1]["started_at"], item[2]["session_id"]), reverse=True)
         check_deadline()
         return tuple(self._recent_entry(scope, *item) for item in ranked[: query.limit])
+
+    def ids_owned_by(self, user_id: str, *, limit: int = 2048) -> tuple[SessionId, ...]:
+        if not user_id or limit < 1:
+            return ()
+        rows = [row for row in self._table(self._backend.scope).values() if row["user_id"] == user_id]
+        rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
+        return tuple(SessionId(row["session_id"]) for row in rows[:limit])
 
     def _recent_entry(self, scope: ProfileScope, last_active: Optional[float], root: Mapping[str, Any], tip: Mapping[str, Any]) -> RecentSessionEntry:
         record = self._listed_record(scope, tip)

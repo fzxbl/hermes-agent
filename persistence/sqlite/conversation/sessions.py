@@ -42,6 +42,7 @@ from ._store.portability import (
 )
 from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh
 from ._store.search import search_sessions_by_id
+from ._store.session_owner import session_ids_owned_by
 from ._store.sql_common import _sql_session_last_active
 from ._store.sessions import (
     INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
@@ -961,7 +962,7 @@ class SQLiteSessionRepository:
                 rows = list_recent_sessions_bounded(holder,
                     limit=query.limit, exclude_sources=_listed(query.exclude_sources),
                     timeout_seconds=query.timeout_seconds, candidate_limit=query.candidate_limit,
-                    lineage_limit=query.lineage_limit,
+                    lineage_limit=query.lineage_limit, user_id=query.user_id,
                 )
             except TimeoutError as exc:
                 raise RecentBrowseTimeout(str(exc)) from exc
@@ -975,6 +976,12 @@ class SQLiteSessionRepository:
             )
             for row in rows
         )
+
+    def ids_owned_by(self, user_id: str, *, limit: int = 2048) -> tuple[SessionId, ...]:
+        holder = self._store.holder()
+        with refusals(holder):
+            ids = session_ids_owned_by(holder, user_id, limit)
+        return tuple(SessionId(sid) for sid in ids)
 
     def list_cron_job_runs(
         self, job_id: str, window: SessionWindow = SessionWindow(limit=20)

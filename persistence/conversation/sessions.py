@@ -711,13 +711,14 @@ class RecentSessionEntry:
 
 @dataclass(frozen=True, slots=True)
 class RecentBrowseQuery:
-    """Bounds of ``list_recent_sessions``, clamped at construction as the store clamps them: ``limit`` at least 1, ``timeout_seconds`` at least 0, ``candidate_limit`` defaulting to ``max(128, limit * 8)`` within ``[limit, 2048]``, ``lineage_limit`` defaulting to ``min(8192, candidate_limit * 8)`` within ``[candidate_limit, 8192]``."""
+    """Bounds of ``list_recent_sessions``, clamped at construction as the store clamps them: ``limit`` at least 1, ``timeout_seconds`` at least 0, ``candidate_limit`` defaulting to ``max(128, limit * 8)`` within ``[limit, 2048]``, ``lineage_limit`` defaulting to ``min(8192, candidate_limit * 8)`` within ``[candidate_limit, 8192]``. A ``user_id`` that is not ``None`` keeps only conversations whose stored ``user_id`` equals it, applied before ``candidate_limit`` so other owners' rows never consume the bounds; ``""`` matches no row."""
 
     limit: int = 20
     exclude_sources: tuple[str, ...] = ()
     timeout_seconds: float = 3.0
     candidate_limit: Optional[int] = None
     lineage_limit: Optional[int] = None
+    user_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         limit = max(1, int(self.limit))
@@ -1252,6 +1253,10 @@ class SessionRepository(Protocol):
 
     def list_recent_sessions(self, query: RecentBrowseQuery) -> tuple[RecentSessionEntry, ...]:
         """The latency-bounded recent browse: the most recently active conversations, each projected to its freshest live tip. Past ``timeout_seconds`` raises :class:`RecentBrowseTimeout`."""
+        ...
+
+    def ids_owned_by(self, user_id: str, *, limit: int = 2048) -> tuple[SessionId, ...]:
+        """Every session whose stored ``user_id`` equals ``user_id`` (ended, archived, hidden and compression children included), newest ``started_at`` first, at most ``limit``. ``""`` owns nothing and returns ``()``."""
         ...
 
     def list_cron_job_runs(

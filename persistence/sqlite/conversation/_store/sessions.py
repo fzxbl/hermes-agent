@@ -1105,6 +1105,7 @@ def list_recent_sessions_bounded(
     timeout_seconds: float = 3.0,
     candidate_limit: int | None = None,
     lineage_limit: int | None = None,
+    user_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Latency-bounded recent-conversation browse (``session_search()``): preselect a small candidate set
     from the indexed durable activity timestamp (fallback ``started_at``), resolve only those across
@@ -1133,6 +1134,10 @@ def list_recent_sessions_bounded(
         placeholders = ",".join("?" for _ in exclude_sources)
         candidate_clauses.append(f"s.source NOT IN ({placeholders})")
         candidate_params.extend(exclude_sources)
+    if user_id is not None:
+        # An empty owner matches no row (a stored "" is not an owner).
+        candidate_clauses.append("s.user_id = ? AND s.user_id != ''")
+        candidate_params.append(user_id)
     candidate_where = " AND ".join(candidate_clauses)
 
     # A compression continuation is an implementation edge, unlike /new
