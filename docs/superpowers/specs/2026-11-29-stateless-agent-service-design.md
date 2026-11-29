@@ -97,6 +97,7 @@ Hermes 上游是单用户设计（`gateway/owner_identity.py:2`："Hermes is sin
 - **会话键**：私聊天然按人（chat_id）；群聊保持默认 `group_sessions_per_user: true`；话题（thread）设置 `thread_sessions_per_user: true`（默认是 false，`gateway/config.py:719`）。
 - **写入 owner**：创建 session 时把 `SessionSource.user_id`（飞书员工 user_id）写入 `sessions.user_id`。目前多数 `NewSession(...)` 调用没有传 `user_id`（如 `gateway/session_authority.py:306`），需要补上。
 - **读取过滤**：所有列出、搜索、恢复会话的入口按当前发言人的 user_id 过滤：`/resume`、`/sessions` 等 slash 命令、`session_search` 工具、`search_messages`（`persistence/conversation/search.py:109` 目前没有用户过滤）。按 user_id 过滤的读接口建议加在 repository 协议上，由 sqlite 和 Postgres 后端各自实现。
+- **开关**：上述读取过滤由新配置键 `sessions.isolate_by_user` 控制，默认 false（上游行为不变），服务 profile 设为 true。`/resume`、`/sessions` 现有的 owner 校验已经 fail closed，只补回归测试。
 - **兜底**：服务 profile 默认不开放 `session_search` toolset；dashboard 和 api_server 不对外暴露。即便如此，上面的过滤也要做，防止以后打开时漏掉。
 - 隔离必须有 E2E 测试：两个不同 user_id 在同一 profile 下各建会话，互相通过上述所有入口都看不到对方。
 
@@ -115,8 +116,9 @@ Hermes 上游是单用户设计（`gateway/owner_identity.py:2`："Hermes is sin
 
 ### 6.7 飞书接入与身份
 
-- 飞书已于 2026-11-24 移出 core（commit `cad3ea20c7`），成为官方插件 `NousResearch/hermes-official-plugins` 的 `feishu/`。在内部 fork 该插件，作为 `internal` 的配套插件维护，不把飞书搬回 core。
-- 插件里把 `SessionSource.user_id` 填为飞书 `user_id`（企业内员工 ID），`user_id_alt` 保留 open_id 或 union_id。飞书应用需要开通读取 user_id 的权限；拿不到 user_id 的消息直接拒绝，不回退到 open_id，保证审计身份一致。
+- 飞书已于 2026-11-24 移出 core（commit `cad3ea20c7`），成为官方插件 `NousResearch/hermes-official-plugins` 的 `feishu/`（catalog 固定 sha `5704038b05eb`）。不把飞书搬回 core。
+- 流式卡片插件 `hermes-lark-streaming`（内部 fork：github.com/fzxbl/hermes-lark-streaming，本地 `/home/tchang/repos/hermes-lark-streaming`）继承官方飞书适配器。它目前写死 `from plugins.platforms.feishu import adapter`，这个模块在 `internal` 上已不存在。**处理方式（用户决定：依赖外部、不复制代码）**：fork 在 `plugin.yaml` 声明 `requires_plugins: [feishu]`，让官方插件先加载；运行时从平台注册表取官方插件注册的 `feishu` 适配器类及其所在模块，作为基类和工具函数来源，再以同名 `feishu` 重新注册（注册表"后注册者生效"，`gateway/platform_registry.py:464`）。旧版 Hermes（core 自带飞书）保留原导入路径作为回退。
+- **员工 ID（用户决定：沿用现状）**：官方适配器 `_resolve_sender_profile` 已经优先把 `sender_id.user_id`（员工 ID）填进 `SessionSource.user_id`，拿不到时回退为 open_id，`user_id_alt` 为 union_id。本期不改这一行为。飞书应用需开通 `contact:user.employee_id:readonly` 权限，才能拿到员工 ID。
 - 运行时，发言人身份已经由 `gateway/session_context.py` 的 ContextVar（`HERMES_SESSION_ACTOR_ID` 等）传到工具层，排队的后续消息由 `scoped_turn_actor` 重新绑定。
 
 ### 6.8 沙盒（本期只留接口）
@@ -132,6 +134,7 @@ Hermes 上游是单用户设计（`gateway/owner_identity.py:2`："Hermes is sin
 
 - 在 `tools/mcp_tool_handlers.py:623` 的 `server.session.call_tool(...)` 调用里传 `meta=`（已安装的 MCP SDK 支持该参数），内容包括员工 user_id、session_id、服务名（profile）。键名约定（我的提议）：`hermes/user_id`、`hermes/session_id`、`hermes/service`。
 - MCP 调用跑在独立的事件循环线程（`tools/mcp_tool.py:6`），ContextVar 不会自动传过去。必须在调用方线程读取身份，作为参数显式带进去（`tools/mcp_tool.py:480` 附近已有类似的 context 快照做法，可参考）。
+- 由新配置键 `mcp.forward_caller_identity` 控制，默认 false（会把员工 ID 发给所有 MCP 服务，需显式开启），服务 profile 设为 true。
 - 不把身份塞进工具参数：模型能看到并篡改参数，MCP 服务也可能拒绝未知参数。
 - 没有发言人身份的调用（比如系统内部触发）用固定值标明来源，不留空。
 - 审计记录由 MCP 侧完成。runtime 另外用 `post_tool_call` 插件钩子输出一条结构化日志（user_id、工具名、耗时、结果状态），方便对账（我的提议）。
