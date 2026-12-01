@@ -15,4 +15,11 @@ Modules:
 - ``runtime_commands``: the command handlers ``mutate`` runs (metadata, delete, rewind, the policy picks; reset, branch, compress and import refuse ``CapabilityUnsupported`` past their fences).
 - ``runtime_guards``: the idle and advanceable guards, the delete target walk and the local snapshot.
 - ``runtime_local``: the local policy receipt, its lineage validation, the physical target and the history-owner test.
+- ``bindings``: the ``SessionBindingRepository`` assembly; it forwards each verb to the module that owns it.
+- ``bindings_reserve``: the receipted local ``reserve`` (receipt claim, row, route, legacy arm) and ``end_idle``.
+- ``bindings_api``: ``bind_api``, ``api_binding`` and ``declared_session``.
+- ``bindings_resets``: compression adoption, the ``/new`` reset and the hand-off of moved receipts.
+- ``bindings_history``: ``authorize_history`` and ``history_binding``.
+- ``bindings_reads``: the receipt, mark, lineage, adoption-scan, hand-off-head and boot reads.
+- ``bindings_lineage``: the receipt codec, the routed entry, ``advance_local_target`` and the adoptable compression steps.
 """
