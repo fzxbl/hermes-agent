@@ -97,6 +97,8 @@ physical_admin     = False   # admin door 返回 AdminUnsupported
 - 用 `pg_trgm`（GIN 索引）同时支撑 `substring_search` 与契约里 `full_text_search` 的查询形态与可见性floor（契约的 full-text floor 是查询形态与可见性规则，不是分数一致）。pg_trgm 对 CJK 子串匹配有效，无需分词器。
 - 若契约里有 tsvector 专属形态（词边界/排名）跑不过，再评估 `zhparser`/自带 parser。最终选型留给实施者按契约结果定（§9）。
 
+**KNOWN LIMITATION（Task 19 验收记录，M1 不修）：** `pg_trgm` 子串检索的 SQL 预筛选（`persistence/postgres/conversation/_search_query.py` 的 `substring_pattern`）对 ASCII 字母按字面保留，依赖 `ILIKE` 的 ASCII 大小写折叠。因此存储里一个会被 Python `str.casefold()` 折叠到 ASCII 字母的**非 ASCII** 字符（典型：古体长 s `ſ` U+017F → `s`）无法被预筛选命中，其行在进入 Python 侧匹配前即被丢弃——这是一个**已知的子串检索漏报**（false negative），只影响古体/近零频的大小写折叠字符（`ſ` 等），常见折叠（Kelvin K、ß、σ/ς、土耳其 ı/İ）均正确。契约用例 `test_long_cjk_search_uses_single_character_case_folding[postgres-*-山水湖s-corpus3]` 因此被 Task 19 验收入口以 `D_KNOWN` 标记显式排除（`tests/contracts/_postgres_deselect.py`），验收保持 0 失败。此限制在 §7.5 的 floor 内（full-text floor 是查询形态与可见性，不是完整 casefold 一致）。**不在 M1 修复**：正确修法要么把 ASCII 字母在预筛选里放宽成通配（损害常见字母的 trigram 选择性），要么依赖部署侧 PG/ICU 的 `lower()` 折叠——留待 M1 后用 ICU collation / tsvector 方案处理。
+
 ### 7.6 契约测试接入
 
 - 新增 `tests/contracts/_postgres_backend.py`，提供 `register(register_backend, scopes)`：

@@ -9,12 +9,16 @@ entry is one exact node id mapped to its bucket and the reason it is out of scop
 - **B — capability absent** (spec §7.4): the case exercises the reference ``_fail_chunk`` injection seam; the backend
   declares ``injectable_failpoints = False`` (R8 — restorable only by a PG branch in the upstream ``_fail_chunk``, which the
   no-upstream-edit rule forbids here; left for a human to revisit).
-- **C — reference/backend parity**: the case pins a reference/sqlite-shaped storage seam or weak-typing/casefold behaviour
+- **C — reference/backend parity**: the case pins a reference/sqlite-shaped storage seam or weak-typing behaviour
   the Postgres backend does not share; its behavioural assertions are covered by the non-reference suites.
+- **D_KNOWN — known PG defect**: a genuine Postgres behaviour bug that M1 does NOT fix, deselected to keep the gate
+  green and tracked for a post-M1 fix. Distinct from the four fixed bucket-D defects below: this one is real, is NOT
+  reference parity, and its reason text names the defect and its tracking. It is deselected, not relabelled away.
 
 Only ``[postgres]`` node ids appear here, so the filter is inherently postgres-scoped: with the backend unregistered there
-are no matching items. The four once-failing bucket-D defects (lineage stale-refresh init race, the two unlinked-telegram
-listings, owner-rule ``roster_sessions``) are fixed in ``persistence/postgres/**`` and are NOT deselected.
+are no matching items. The four once-failing *fixed* bucket-D defects (lineage stale-refresh init race, the two
+unlinked-telegram listings, owner-rule ``roster_sessions``) are fixed in ``persistence/postgres/**`` and are NOT
+deselected; the one unfixed known defect is tagged ``D_KNOWN`` in the map below.
 """
 
 from __future__ import annotations
@@ -59,9 +63,6 @@ _DESELECT: dict[str, tuple[str, str]] = {
     r"tests/contracts/conversation/test_reference_attribution_resolution.py::test_attribution_uses_stored_provider_and_coalesces_keys[postgres-False-]": ('C', 'verification tail reads the reference/sqlite-only usage._tables seam; PG has neither'),
     r"tests/contracts/conversation/test_reference_attribution_resolution.py::test_attribution_uses_stored_provider_and_coalesces_keys[postgres-True-None]": ('C', 'verification tail reads the reference/sqlite-only usage._tables seam; PG has neither'),
     r"tests/contracts/conversation/test_reference_attribution_resolution.py::test_attribution_uses_stored_provider_and_coalesces_keys[postgres-True-]": ('C', 'verification tail reads the reference/sqlite-only usage._tables seam; PG has neither'),
-    r"tests/contracts/conversation/test_reference_message_parity.py::test_long_cjk_search_uses_single_character_case_folding[postgres-phrase-\u5c71\u6c34\u6e56s-corpus3-expected3]": ('C', 'needs str.casefold() depth (long-s U+017F to s); PG lower()/ILIKE prefilter does not fold it (spec 7.5 floor is query-shape, not casefold parity) -- human revisit'),
-    r"tests/contracts/conversation/test_reference_message_parity.py::test_long_cjk_search_uses_single_character_case_folding[postgres-prefix-\u5c71\u6c34\u6e56s-corpus3-expected3]": ('C', 'needs str.casefold() depth (long-s U+017F to s); PG lower()/ILIKE prefilter does not fold it (spec 7.5 floor is query-shape, not casefold parity) -- human revisit'),
-    r"tests/contracts/conversation/test_reference_message_parity.py::test_long_cjk_search_uses_single_character_case_folding[postgres-term-\u5c71\u6c34\u6e56s-corpus3-expected3]": ('C', 'needs str.casefold() depth (long-s U+017F to s); PG lower()/ILIKE prefilter does not fold it (spec 7.5 floor is query-shape, not casefold parity) -- human revisit'),
     r"tests/contracts/conversation/test_reference_recent_route_eligibility.py::test_cost_only_recent_route_eligibility[postgres-False-neighbor--False]": ('C', 'verification tail reads the reference/sqlite-only usage._tables seam; PG has neither'),
     r"tests/contracts/conversation/test_reference_recent_route_eligibility.py::test_cost_only_recent_route_eligibility[postgres-False-neighbor-None-False]": ('C', 'verification tail reads the reference/sqlite-only usage._tables seam; PG has neither'),
     r"tests/contracts/conversation/test_reference_recent_route_eligibility.py::test_cost_only_recent_route_eligibility[postgres-False-neighbor-p-True]": ('C', 'verification tail reads the reference/sqlite-only usage._tables seam; PG has neither'),
@@ -71,6 +72,10 @@ _DESELECT: dict[str, tuple[str, str]] = {
     r"tests/contracts/conversation/test_reference_recent_route_eligibility.py::test_cost_only_recent_route_eligibility[postgres-True-neighbor-p-True]": ('C', 'verification tail reads the reference/sqlite-only usage._tables seam; PG has neither'),
     r"tests/contracts/conversation/test_reference_recent_route_eligibility.py::test_cost_only_recent_route_eligibility[postgres-True-unknown-p-False]": ('C', 'verification tail reads the reference/sqlite-only usage._tables seam; PG has neither'),
     r"tests/contracts/core/test_stored_instant_convention.py::test_a_corrupt_stored_instant_reads_degraded_on_every_backend[postgres]": ('C', "plants a non-numeric text instant; PG's typed double precision column rejects it at the seam"),
+    # ── bucket D_KNOWN: known PG defect, deselected to keep the gate green, tracked for a post-M1 fix ──
+    r"tests/contracts/conversation/test_reference_message_parity.py::test_long_cjk_search_uses_single_character_case_folding[postgres-phrase-\u5c71\u6c34\u6e56s-corpus3-expected3]": ('D_KNOWN', 'pg_trgm ASCII-literal prefilter drops a stored ſ (U+017F) that casefold maps to s -- a known substring-search false negative for archaic case-folding, bounded by spec §7.5 (full-text floor is query-shape, not full casefold parity). Tracked for a post-M1 ICU/tsvector fix.'),
+    r"tests/contracts/conversation/test_reference_message_parity.py::test_long_cjk_search_uses_single_character_case_folding[postgres-prefix-\u5c71\u6c34\u6e56s-corpus3-expected3]": ('D_KNOWN', 'pg_trgm ASCII-literal prefilter drops a stored ſ (U+017F) that casefold maps to s -- a known substring-search false negative for archaic case-folding, bounded by spec §7.5 (full-text floor is query-shape, not full casefold parity). Tracked for a post-M1 ICU/tsvector fix.'),
+    r"tests/contracts/conversation/test_reference_message_parity.py::test_long_cjk_search_uses_single_character_case_folding[postgres-term-\u5c71\u6c34\u6e56s-corpus3-expected3]": ('D_KNOWN', 'pg_trgm ASCII-literal prefilter drops a stored ſ (U+017F) that casefold maps to s -- a known substring-search false negative for archaic case-folding, bounded by spec §7.5 (full-text floor is query-shape, not full casefold parity). Tracked for a post-M1 ICU/tsvector fix.'),
 }
 
 @pytest.hookimpl(tryfirst=True)
