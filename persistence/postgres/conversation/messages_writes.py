@@ -279,22 +279,28 @@ class MessageWrites:
 
     def purge_stale_tool_call_markers(self, *, dry_run: bool = False, backup: bool = True) -> MarkerPurgeReport:
         with translated(), self._store.connection() as conn:
-            found = rows(conn, "SELECT * FROM messages WHERE role = 'assistant' AND tool_calls IS NOT NULL AND content IS NOT NULL "
-                               "ORDER BY id")
-            owned = [(cells["session_id"], from_columns(cells)) for cells in found]
-            owned = [(sid, row) for sid, row in owned if row.message.tool_calls and isinstance(row.message.content, str)
-                     and turns.STALE_TOOL_CALL_MARKER_RE.fullmatch(row.message.content.strip())]
-            if not dry_run:
+            owned = self._marker_rows(conn)
+            if not dry_run and owned:
+                # Lock the owning sessions, then read again: the rows a concurrent writer changed before the lock are seen as
+                # they are now, and only the ``content`` cell is written, so no other column of a row is overwritten.
                 lock_ids(conn, [sid for sid, _row in owned])
+                owned = self._marker_rows(conn)
                 for sid, row in owned:
-                    row.message = replace(row.message, content="")
-                    store.write_row(conn, row)
+                    conn.execute("UPDATE messages SET content = '' WHERE id = %s", (row.id,))
                     store.bump_revision(conn, sid)
                 for sid in dict.fromkeys(sid for sid, _row in owned):
                     store.sync_display(conn, sid)
         # No physical snapshot facility on this backend: ``backup_path`` is None whatever ``backup`` says.
         return MarkerPurgeReport(dry_run=dry_run, rows_affected=len(owned), row_ids=tuple(MessageId(r.id) for _sid, r in owned),
                                  backup_path=None)
+
+    @staticmethod
+    def _marker_rows(conn: psycopg.Connection) -> list[tuple[str, StoredRow]]:
+        """The tool-calling assistant rows whose whole content is a bare marker, with their sessions, in id order."""
+        found = rows(conn, "SELECT * FROM messages WHERE role = 'assistant' AND tool_calls IS NOT NULL AND content IS NOT NULL ORDER BY id")
+        owned = [(cells["session_id"], from_columns(cells)) for cells in found]
+        return [(sid, row) for sid, row in owned if row.message.tool_calls and isinstance(row.message.content, str)
+                and turns.STALE_TOOL_CALL_MARKER_RE.fullmatch(row.message.content.strip())]
 
     # ── reactions ──
 
