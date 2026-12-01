@@ -86,3 +86,23 @@ def test_serves_same_store_same_scope_true_cross_scope_false(pg):
     assert store_a2.serves_same_store(store_a1)
     assert not store_a1.serves_same_store(store_b)
     assert not store_b.serves_same_store(store_a1)
+
+
+def test_reopen_supersedes_handles_but_keeps_committed_rows(pg):
+    backend, scope_a, _ = pg
+    h_old = backend.open(scope_a)
+    _write_marker(h_old, "durable")
+
+    backend.reopen()
+
+    h_new = backend.open(scope_a)
+    h_new2 = backend.open(scope_a)
+
+    # A handle from before the reopen serves a superseded generation (its pool was dropped).
+    assert not h_old.serves_same_store(h_new)
+    assert not h_new.serves_same_store(h_old)
+    # Two handles opened after the reopen share the fresh pool.
+    assert h_new.serves_same_store(h_new2)
+    assert h_new2.serves_same_store(h_new)
+    # reopen_durability: the row committed before the reopen is still there through the fresh pool.
+    assert _read_marker(h_new) == "durable"
