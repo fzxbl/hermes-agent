@@ -144,9 +144,10 @@ class LineageWalks:
     def resolve_resume_target(self, session_id: SessionId) -> SessionId:
         if not session_id:
             return session_id
-        tip = str(self.tip(session_id))
-        current, best, seen = tip, None, {tip}
+        tip = best = None
         try:
+            tip = str(self.tip(session_id))
+            current, seen = tip, {tip}
             with translated(), self._store.connection() as conn:
                 for _ in range(_RESUME_DEPTH):
                     if conn.execute("SELECT 1 FROM messages WHERE session_id = %s LIMIT 1", (current,)).fetchone() is not None:
@@ -156,9 +157,9 @@ class LineageWalks:
                         break
                     current = child[0]
                     seen.add(current)
-        except Exception:  # health: allow BLE001 -- the contract: a failed lookup resumes the id resolved so far
-            return SessionId(best if best is not None else tip)
-        return SessionId(best if best is not None else tip)
+        except Exception:  # health: allow BLE001 S110 -- the contract: a failed lookup resumes the id resolved so far
+            pass
+        return SessionId(best or tip or session_id)
 
     def resume_lineage_ids(self, session_id: SessionId) -> tuple[SessionId, ...]:
         with translated(), self._store.connection() as conn:
