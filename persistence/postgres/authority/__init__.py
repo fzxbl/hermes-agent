@@ -8,4 +8,11 @@ Modules:
 - ``admissions_results``: the stored-result codecs and the discarded-turn closer.
 - ``admissions_media``: media holds, transcript mentions and the durable retirement candidates.
 - ``admissions_rows``: the shared steps (typed refusals, epoch fence, per-session lock, row projection).
+- ``runtime``: the ``SessionRuntimeRepository`` assembly; it forwards each verb to the module that owns it.
+- ``runtime_meta``: the epoch (``runtime_epoch``), viewer closes, retirement reads, the ledger-gated ends and the delete footprint.
+- ``runtime_picks``: the deferred slot, the chat picks, the policy refresh and ``policy_picks``; the revision and generation fences.
+- ``runtime_mutation``: ``prepare_mutation`` and the receipted ``mutate`` with its history-control write.
+- ``runtime_commands``: the command handlers ``mutate`` runs (metadata, delete, rewind, the policy picks; reset, branch, compress and import refuse ``CapabilityUnsupported`` past their fences).
+- ``runtime_guards``: the idle and advanceable guards, the delete target walk and the local snapshot.
+- ``runtime_local``: the local policy receipt, its lineage validation, the physical target and the history-owner test.
 """

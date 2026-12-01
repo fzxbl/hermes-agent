@@ -128,27 +128,31 @@ class TitlesConfig:
             return holder
         raise TitleConflict(title, SessionId(holder))
 
-    def _write_title(self, session_id: str, title: Optional[str], source: str) -> bool:
-        """Write a title under the provenance precedence: a ``user`` write always lands, a derived or llm one only over an
-        untitled row or a strictly lower authority. Read and write share one row lock, so a manual rename racing a
-        generation is not clobbered."""
+    def write_title_in(self, conn: psycopg.Connection, session_id: str, title: Optional[str], source: str) -> list[str]:
+        """Write a title under the provenance precedence inside the caller's transaction: a ``user`` write always lands, a
+        derived or llm one only over an untitled row or a strictly lower authority. Read and write share one row lock, so a
+        manual rename racing a generation is not clobbered. Returns the ids written: the session, then a holder the
+        uniqueness rule freed the name from."""
         clean = sanitize_title(title)
         user = source == TitleSource.USER.value
+        current = one(conn, "SELECT title, title_source, hidden FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
+        if current is None:
+            return []
+        # The canonical Bot Chat's name is its identity; hidden is what tells it from a visible session of that name.
+        if (current["title"] or "") == CANONICAL_BOT_CHAT_TITLE and bool(current["hidden"]) and clean != CANONICAL_BOT_CHAT_TITLE:
+            if user:
+                raise CanonicalTitleLocked(SessionId(session_id))
+            return []
+        if not user and current["title"] is not None and _rank(current["title_source"]) >= _rank(source):
+            return []
+        cleared = self.claim(conn, session_id, clean) if clean else None
+        changed = conn.execute("UPDATE sessions SET title = %s, title_source = %s WHERE id = %s",
+                               (clean, source if clean else None, session_id)).rowcount
+        return [sid for sid in (session_id if changed else None, cleared) if sid]
+
+    def _write_title(self, session_id: str, title: Optional[str], source: str) -> bool:
         with translated(), self._store.connection() as conn:
-            current = one(conn, "SELECT title, title_source, hidden FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
-            if current is None:
-                return False
-            # The canonical Bot Chat's name is its identity; hidden is what tells it from a visible session of that name.
-            if (current["title"] or "") == CANONICAL_BOT_CHAT_TITLE and bool(current["hidden"]) and clean != CANONICAL_BOT_CHAT_TITLE:
-                if user:
-                    raise CanonicalTitleLocked(SessionId(session_id))
-                return False
-            if not user and current["title"] is not None and _rank(current["title_source"]) >= _rank(source):
-                return False
-            cleared = self.claim(conn, session_id, clean) if clean else None
-            changed = conn.execute("UPDATE sessions SET title = %s, title_source = %s WHERE id = %s",
-                                   (clean, source if clean else None, session_id)).rowcount
-            return bool(changed or cleared)
+            return bool(self.write_title_in(conn, session_id, title, source))
 
     def set_title(self, session_id: SessionId, title: Optional[str]) -> bool:
         return self._write_title(session_id, title, TitleSource.USER.value)
