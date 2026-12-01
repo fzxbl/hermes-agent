@@ -1,4 +1,4 @@
-"""Postgres repositories of the conversation family: ``sessions``, ``messages``, ``lineage`` and ``search``.
+"""Postgres repositories of the conversation family: ``sessions``, ``messages``, ``lineage``, ``search``, ``usage`` and ``usage_analytics``.
 
 Modules:
 - ``sessions``: the ``SessionRepository`` assembly, creation and the lifecycle verbs.
@@ -13,6 +13,8 @@ Modules:
 - ``messages_turns``: the carrier-aware user-turn rewind and the refused-turn display.
 - ``messages_compact``: the compaction commit, the held-row staleness compare and the in-place prune rewrite.
 - ``search``: the ``SessionSearch`` assembly; ``pg_trgm`` ``ILIKE`` narrowing, then the word, substring, ``tool`` role and CJK routes.
+- ``usage``: the ``UsageRepository``; deltas apply at once in their own transaction, so every read barrier is met (writes in ``_usage_write``).
+- ``usage_analytics``: the ``UsageAnalytics`` reads, one SQL statement each.
 - ``_search_query``: the search query language (sanitizer, grammar, word and substring matching, snippets, narrowing patterns).
 
 The ``_message_*`` modules are the shared plumbing of the message modules: ``_message_codec`` (row model and column codecs),
