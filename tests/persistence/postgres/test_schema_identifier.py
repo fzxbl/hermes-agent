@@ -34,3 +34,9 @@ def test_rejects_unsafe_derived_name(tmp_path):
 def test_rejects_overlong_derived_name(tmp_path):
     with pytest.raises(ValueError):
         schema_for_profile(_scope(tmp_path, "p" * 80), None)
+
+
+@pytest.mark.parametrize("reserved", ["public", "PUBLIC", "information_schema", "pg_catalog", "pg_anything"])
+def test_rejects_reserved_schema_names(tmp_path, reserved):
+    with pytest.raises(ValueError):
+        schema_for_profile(_scope(tmp_path, "ops"), reserved)

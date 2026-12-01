@@ -21,6 +21,8 @@ DSN_ENV = "HERMES_POSTGRES_DSN"
 _SCHEMA_PREFIX = "hermes_"
 _MAX_IDENTIFIER_BYTES = 63  # Postgres NAMEDATALEN - 1
 _SAFE_IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]*")
+_RESERVED_SCHEMAS = frozenset({"public", "information_schema"})
+_RESERVED_PREFIX = "pg_"  # Postgres refuses CREATE SCHEMA for these
 
 
 def postgres_dsn() -> str:
@@ -40,22 +42,27 @@ def schema_for_profile(scope: ProfileScope, configured: str | None) -> str:
         candidate = configured
     else:
         candidate = _SCHEMA_PREFIX + scope.name.replace("-", "_")
-    candidate = candidate.lower()
-    if len(candidate.encode()) > _MAX_IDENTIFIER_BYTES or not _SAFE_IDENTIFIER.fullmatch(candidate):
-        raise ValueError(f"not a valid Postgres schema name: {candidate!r}")
-    return candidate
+    return _checked_schema(candidate.lower())
+
+
+def _checked_schema(name: str) -> str:
+    if len(name.encode()) > _MAX_IDENTIFIER_BYTES or not _SAFE_IDENTIFIER.fullmatch(name):
+        raise ValueError(f"not a valid Postgres schema name: {name!r}")
+    if name in _RESERVED_SCHEMAS or name.startswith(_RESERVED_PREFIX):
+        raise ValueError(f"reserved Postgres schema name: {name!r}")
+    return name
 
 
 class ProfilePool:
     """A profile's connection pool; each connection runs with ``search_path`` set to the profile schema."""
 
     def __init__(self, dsn: str, schema: str, *, min_size: int = 1, max_size: int = 4) -> None:
-        self._schema = schema
+        self._schema = _checked_schema(schema)
         self._pool = ConnectionPool(
             dsn,
             min_size=min_size,
             max_size=max_size,
-            kwargs={"options": f"-c search_path={schema}"},
+            kwargs={"options": f"-c search_path={self._schema}"},
             open=True,
         )
 

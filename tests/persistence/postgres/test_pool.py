@@ -59,3 +59,10 @@ def test_postgres_dsn_missing_raises(monkeypatch):
     monkeypatch.delenv("HERMES_POSTGRES_DSN", raising=False)
     with pytest.raises(RuntimeError):
         postgres_dsn()
+
+
+@pytest.mark.parametrize("bad", ["x -c role=postgres", 'a"; drop schema x --', "public", "pg_catalog", ""])
+def test_pool_rejects_unsafe_schema(bad):
+    # Raised before any connection is attempted, so no database is needed.
+    with pytest.raises(ValueError):
+        ProfilePool("postgresql://unused@127.0.0.1:1/none", bad)
