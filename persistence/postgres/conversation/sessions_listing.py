@@ -13,6 +13,7 @@ import psycopg
 
 from persistence import PermanentStoreError, SessionId
 from persistence.authority.vocabulary import OwnerRule
+from persistence.gateway.routing import TOPIC_SCHEMA_META_KEY
 from persistence.conversation.sessions import (
     ERROR_FINISH_REASONS, INTERNAL_LISTING_SOURCES, LOCAL_CHAT_PREFIX, SKILL_SCAFFOLD_PREFIX, AUTO_LOAD_SCAFFOLD_PREFIX,
     CronRunEntry, CronRunIdentity, LiveListingFacts, LiveListingRow, PendingAdmissionRef, RecentBrowseQuery,
@@ -323,8 +324,10 @@ class SessionListing:
         profile = (own_profile(self._store.scope) or "default") if profile_name is None else profile_name
         profile = str(profile or "").strip() or "default"
         with translated(), self._store.connection() as conn:
-            # Before the topic tables exist the query is unscoped: every Telegram row of the user, any owner.
-            scoped = conn.execute("SELECT to_regclass('telegram_dm_topic_bindings')").fetchone()[0] is not None
+            # The topic tables are part of the schema from the start, so their existence cannot signal preparation;
+            # ``prepare_topic_storage`` stamps TOPIC_SCHEMA_META_KEY instead. Before that stamp the query is unscoped:
+            # every Telegram row of the user, any owner (sqlite reads the same transition off the table's existence).
+            scoped = conn.execute("SELECT 1 FROM state_meta WHERE key = %s", (TOPIC_SCHEMA_META_KEY,)).fetchone() is not None
             scope = ("AND COALESCE(NULLIF(TRIM(s.profile_name), ''), 'default') = %s AND NOT EXISTS (SELECT 1 FROM "
                      "telegram_dm_topic_bindings b WHERE b.session_id = s.id)") if scoped else ""
             page = [r[0] for r in conn.execute(

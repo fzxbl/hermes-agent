@@ -13,6 +13,7 @@ message row, which the messages repository owns; no session verb rewrites one.
 
 from __future__ import annotations
 
+import functools
 import json
 import time
 from typing import Any, Mapping, Optional
@@ -446,10 +447,12 @@ _OWNERS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _forward(owner: str, name: str) -> Any:
+def _forward(owner_cls: type, owner: str, name: str) -> Any:
+    target = getattr(owner_cls, name)
+
+    @functools.wraps(target)  # keep the collaborator's real signature, so a caller-supplied contract (e.g. owner has no default) survives the facade
     def verb(self: PostgresSessionRepository, *args: Any, **kwargs: Any) -> Any:
         return getattr(getattr(self, owner), name)(*args, **kwargs)
-    verb.__name__ = name
     return verb
 
 
@@ -465,8 +468,14 @@ class PostgresSessionRepository:
         self._picker = PickerReads(store)
 
 
+# Each forwarding collaborator attribute to the class whose method it holds, so the facade can wrap the real function.
+_OWNER_CLASSES: dict[str, type] = {
+    "_lifecycle": _Lifecycle, "_titles": TitlesConfig, "_deletion": SessionDeletion,
+    "_listing": SessionListing, "_picker": PickerReads,
+}
+
 for _owner, _names in _OWNERS.items():
     for _name in _names:
-        setattr(PostgresSessionRepository, _name, _forward(_owner, _name))
+        setattr(PostgresSessionRepository, _name, _forward(_OWNER_CLASSES[_owner], _owner, _name))
 
 register_repository("sessions", PostgresSessionRepository)

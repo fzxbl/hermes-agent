@@ -176,7 +176,10 @@ class LineagePublish:
                                    + CONTINUATION_EDGE.format(c="child") + " LIMIT 1", (session_id,)).fetchone()
             if claimed is not None:
                 return False
-            lock = conn.execute("SELECT holder, expires_at FROM compression_locks WHERE session_id = %s", (session_id,)).fetchone()
+            # FOR UPDATE row-locks the lock before the expiry test, so a concurrent refresh_compression_lock (which
+            # row-locks the same row on its UPDATE) cannot revive an expired row between this read and the delete: the
+            # two serialize on this row and exactly one wins (§7.9 row-lock coordination), never both.
+            lock = conn.execute("SELECT holder, expires_at FROM compression_locks WHERE session_id = %s FOR UPDATE", (session_id,)).fetchone()
             if lock is not None:
                 if float(lock[1]) >= time.time():
                     return False

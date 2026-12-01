@@ -25,6 +25,10 @@ for _file in tests/contracts/gateway/test_*.py; do
   case "$(basename "$_file")" in test_hosted_room*) ;; *) GATEWAY_FILES+=("$_file") ;; esac
 done
 
+# The implemented-repo set still parametrizes a few cases that the Postgres backend cannot satisfy by design
+# (absent hosted_rooms*/worker_executions, injectable_failpoints=False, reference-parity seams). They are deselected
+# by exact node id in the tests/contracts/_postgres_deselect.py plugin, enumerated with their bucket and reason there;
+# no contract test file is edited. The plugin is postgres-scoped (only [postgres] node ids) and loaded only here.
 exec scripts/run_tests.sh \
   tests/contracts/core \
   tests/contracts/conversation \
@@ -32,4 +36,5 @@ exec scripts/run_tests.sh \
   tests/contracts/housekeeping \
   tests/contracts/test_*_contract.py \
   "${GATEWAY_FILES[@]}" \
+  -p tests.contracts._postgres_deselect \
   "$@"

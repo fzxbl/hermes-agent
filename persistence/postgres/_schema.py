@@ -374,13 +374,29 @@ CREATE INDEX IF NOT EXISTS idx_sessions_title_trgm ON sessions USING gin (title 
 """
 
 
+# The advisory-lock key namespace for schema bootstrap. ``CREATE SCHEMA``/``CREATE ... IF NOT EXISTS`` are not
+# atomic against a concurrent catalog insert, so two pools first-touching one schema race into a UniqueViolation on
+# pg_namespace/pg_type. Holding one per-schema transaction-scoped advisory lock across the whole DDL serializes them;
+# the distinct string prefix keeps the key off the per-session locks the repositories take (hashtextextended of a
+# session id).
+_SCHEMA_INIT_LOCK_PREFIX = "hermes_schema_init:"
+SCHEMA_INIT_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))"
+
+
+def schema_init_lock_key(schema: str) -> str:
+    """The advisory-lock input string for one schema's bootstrap, namespaced off the repositories' per-session locks."""
+    return _SCHEMA_INIT_LOCK_PREFIX + schema
+
+
 def init_schema(conn: Connection, schema: str) -> None:
     """Create (idempotently) the core tables and indexes inside ``schema`` and commit.
 
     ``schema`` is escaped as an identifier and pinned as ``search_path`` for this transaction only,
-    so the shared connection's own setting is untouched.
+    so the shared connection's own setting is untouched. A per-schema transaction-scoped advisory lock is taken
+    first, so two pools bootstrapping the same schema concurrently serialize rather than race the catalog inserts.
     """
     with conn.transaction():
+        conn.execute(SCHEMA_INIT_LOCK_SQL, (schema_init_lock_key(schema),))
         conn.execute(_EXTENSION_SQL)
         conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
         conn.execute("SELECT set_config('search_path', %s, true)", (f"{schema},public",))

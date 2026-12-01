@@ -84,13 +84,16 @@ class ProfilePool:
             yield conn
 
     def ensure_ready(self, init: Callable[[psycopg.Connection, str], None]) -> None:
-        """Create the schema and run ``init`` once for this pool, on the first call; later calls return at once."""
+        """Create the schema and run ``init`` once for this pool, on the first call; later calls return at once.
+
+        ``init`` holds a schema-scoped advisory lock across its DDL, so two pools first-touching the same schema
+        concurrently serialize instead of racing ``CREATE SCHEMA``/``CREATE TABLE IF NOT EXISTS`` into a
+        ``UniqueViolation`` on the catalog; it creates the schema itself, so no unlocked pre-step is taken."""
         if self._ready:
             return
         with self._ready_lock:
             if self._ready:
                 return
-            self.ensure_schema()
             with self._pool.connection() as conn:
                 init(conn, self._schema)
             self._ready = True
@@ -103,7 +106,13 @@ class ProfilePool:
             return conn.execute("SELECT 1 FROM schema_version LIMIT 1").fetchone() is not None
 
     def ensure_schema(self) -> None:
-        with self._pool.connection() as conn:
+        """Create the profile schema under the per-schema advisory lock, so concurrent first-touches serialize instead
+        of racing ``CREATE SCHEMA IF NOT EXISTS`` into a catalog UniqueViolation. The init path does not call this (it
+        creates the schema inside the locked ``init_schema``); it stays for a direct create without the full DDL."""
+        from persistence.postgres._schema import SCHEMA_INIT_LOCK_SQL, schema_init_lock_key
+
+        with self._pool.connection() as conn, conn.transaction():
+            conn.execute(SCHEMA_INIT_LOCK_SQL, (schema_init_lock_key(self._schema),))
             conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(self._schema)))
 
     def close(self) -> None:
