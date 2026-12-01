@@ -176,11 +176,15 @@ class RuntimeMeta:
             return True
 
     def end_after_settlement(self, epoch: int, *, session_id: str, admission_id: str, generation: int, admission_epoch: int, reason: str) -> bool:
-        """End only the settled admitted generation: the epoch, the session generation, the settlement and the quiet ledger are
-        the conditions of one ``UPDATE``, so a stale fence answers False."""
+        """End only the settled admitted generation: the epoch row is held ``FOR SHARE`` first, then the session generation, the
+        settlement and the quiet ledger are the conditions of one ``UPDATE``, so a stale fence answers False."""
         if any(type(value) is not int for value in (epoch, generation, admission_epoch)):
             return False
         with translated(), self._store.connection() as conn:
+            try:
+                rows.epoch_fence(conn, epoch)  # holds the epoch row FOR SHARE, so a begin_epoch cannot commit between this check and the write
+            except AuthorityRefusal:
+                return False
             lock_ids(conn, [session_id])
             params = (time.time(), reason, session_id, generation, epoch, admission_id, session_id, generation, admission_epoch, session_id)
             return _Lifecycle._stamp_end(conn, _END_AFTER_SETTLEMENT, params, session_id, reason) > 0
