@@ -116,12 +116,12 @@ def owned_lineage_ids(conn: psycopg.Connection, session_id: str) -> list[str]:
 # ── the markers ────────────────────────────────────────────────────────────
 
 
-def _mark_retired(conn: psycopg.Connection, key: str, *, expires: bool) -> None:
+def _mark_retired(conn: psycopg.Connection, key: str, *, expires: bool, own: bool = True) -> None:
     """Publish the retirement marker of ``key``. A marker is a fact, not a receipt: re-retiring replaces it. An
     ``expires`` (sweep) marker ages out at the retry horizon and never overwrites a permanent one. A permanent marker
     without ``own`` (an earlier release's, maybe another profile's shared fence) stays unscoped, so a write over it
-    drops ``own``; one over an own or expiring marker keeps it."""
-    value = {"retired_at": time.time(), "own": True, **({"expires": True} if expires else {})}
+    drops ``own``; one over an own or expiring marker keeps it. A route fence (``own=False``) never carries ``own``."""
+    value = {"retired_at": time.time(), **({"own": True} if own else {}), **({"expires": True} if expires else {})}
     if conn.execute(_ADD_ONCE + " RETURNING 1", (key, json.dumps(value))).fetchone():
         return
     stored = conn.execute("SELECT value FROM state_meta WHERE key = %s FOR UPDATE", (key,)).fetchone()

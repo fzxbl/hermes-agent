@@ -295,6 +295,39 @@ CREATE TABLE IF NOT EXISTS gateway_hygiene_state (
     failure_streak bigint NOT NULL DEFAULT 0
 );
 
+-- Telegram DM topic state, keyed by the ROUTED profile (a row label inside this schema, never a store selector). The
+-- tables exist from the start; ``prepare_topic_storage`` only stamps the topic schema version into ``state_meta``.
+CREATE TABLE IF NOT EXISTS telegram_dm_topic_mode (
+    profile_name text NOT NULL DEFAULT 'default',
+    chat_id text NOT NULL,
+    user_id text NOT NULL,
+    enabled bigint NOT NULL DEFAULT 1,
+    activated_at double precision NOT NULL,
+    updated_at double precision NOT NULL,
+    has_topics_enabled bigint,
+    allows_users_to_create_topics bigint,
+    capability_checked_at double precision,
+    intro_message_id text,
+    pinned_message_id text,
+    PRIMARY KEY (profile_name, chat_id)
+);
+
+CREATE TABLE IF NOT EXISTS telegram_dm_topic_bindings (
+    profile_name text NOT NULL DEFAULT 'default',
+    chat_id text NOT NULL,
+    thread_id text NOT NULL,
+    user_id text NOT NULL,
+    session_key text NOT NULL,
+    session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    managed_mode text NOT NULL DEFAULT 'auto',
+    linked_at double precision NOT NULL,
+    updated_at double precision NOT NULL,
+    PRIMARY KEY (profile_name, chat_id, thread_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_telegram_dm_topic_bindings_session ON telegram_dm_topic_bindings(session_id);
+CREATE INDEX IF NOT EXISTS idx_telegram_dm_topic_bindings_user ON telegram_dm_topic_bindings(profile_name, user_id, chat_id);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source);
 CREATE INDEX IF NOT EXISTS idx_sessions_source_id ON sessions(source, id);
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
