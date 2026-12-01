@@ -29,10 +29,11 @@ from .._backend import PostgresStore
 from .._errors import translated
 from ..conversation._common import CHAIN_STEP_SQL, lock_ids, one, own_profile
 from ..conversation._retirement import is_retired
+from ..conversation.sessions import _Lifecycle
 from . import admissions_rows as rows
 from . import runtime_guards as guards
 from . import runtime_local as local
-from .bindings_lineage import RECEIPT_PREFIX, binding_of, meta, new_receipt, store_route, unavailable
+from .bindings_lineage import RECEIPT_PREFIX, binding_of, claim_route, meta, new_receipt, unavailable
 
 __all__ = ["Reserve", "bound_text"]
 
@@ -115,7 +116,7 @@ class Reserve:
         conn.execute(_INSERT_ROW, (sid, policy["source"], binding.created_source or None, receipt["principal_id"], route,
                                    bound_text(entry["origin"]["chat_id"]), policy["model"], _row_cwd(policy), own_profile(self._store.scope),
                                    canonical_json(entry["origin"]), started))
-        store_route(conn, route, entry)
+        claim_route(conn, route, entry)
 
     def _bind_legacy(self, conn: psycopg.Connection, receipt: dict[str, Any], owner: Optional[OwnerRule]) -> None:
         """Adopt a legacy local session as the receipt's target after the ownership, idle and not-yet-bound checks under ``owner``:
@@ -144,8 +145,6 @@ class Reserve:
     def end_idle(self, *, epoch: int, session_id: str, target_id: str, reason: str) -> int:
         """Stamp ``ended_at`` on ``target_id`` only while the logical ``session_id``'s FIFO is idle; the check and the stamp share
         the sessions' locks, so an admission committed first keeps the row open."""
-        from ..conversation.sessions import _Lifecycle
-
         with translated(), self._store.connection() as conn:
             rows.epoch_fence(conn, epoch)
             lock_ids(conn, [session_id, target_id])

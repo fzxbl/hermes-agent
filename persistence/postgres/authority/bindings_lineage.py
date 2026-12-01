@@ -28,6 +28,7 @@ __all__ = [
     "adoptable_compression",
     "advance_local_target",
     "binding_of",
+    "claim_route",
     "commit_local_target",
     "meta",
     "new_receipt",
@@ -40,6 +41,8 @@ __all__ = [
 ]
 
 RECEIPT_PREFIX = POLICY_PREFIX
+_CLAIM_ROUTE = ("INSERT INTO gateway_routing (scope, session_key, entry_json, updated_at) VALUES ('', %s, %s, %s) "
+                "ON CONFLICT (scope, session_key) DO NOTHING RETURNING 1")
 _UPSERT_ROUTE = ("INSERT INTO gateway_routing (scope, session_key, entry_json, updated_at) VALUES ('', %s, %s, %s) "
                  "ON CONFLICT (scope, session_key) DO UPDATE SET entry_json = EXCLUDED.entry_json, updated_at = EXCLUDED.updated_at")
 
@@ -110,6 +113,14 @@ def routed_entry(conn: psycopg.Connection, route: str, tip: str) -> Optional[dic
 
 def store_route(conn: psycopg.Connection, route: str, entry: Mapping[str, Any]) -> None:
     conn.execute(_UPSERT_ROUTE, (route, canonical_json(dict(entry)), time.time()))
+
+
+def claim_route(conn: psycopg.Connection, route: str, entry: Mapping[str, Any]) -> None:
+    """Publish the first routing entry of ``route``; a route another transaction holds or just committed is ``admission_conflict``,
+    never overwritten (the guard a reservation reads first cannot see a concurrent claim)."""
+    claimed = conn.execute(_CLAIM_ROUTE, (route, canonical_json(dict(entry)), time.time())).fetchone()
+    if claimed is None:
+        raise AuthorityRefusal("admission_conflict")
 
 
 def commit_local_target(conn: psycopg.Connection, receipt: Mapping[str, Any], routed: Mapping[str, Any]) -> None:

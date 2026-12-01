@@ -69,4 +69,3 @@ class History:
     def history_binding(self, session_id: SessionId) -> Optional[str]:
         with translated(), self._store.connection() as conn:
             return local.history_binding(conn, str(session_id))
-

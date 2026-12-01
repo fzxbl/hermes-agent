@@ -52,11 +52,11 @@ def _keep_passed_fences(conn: psycopg.Connection, walked_from: str, session_id: 
 
 
 def _declare(conn: psycopg.Connection, key: str, session_id: str) -> None:
-    """Register ``key`` to ``session_id`` once; another holder refuses."""
-    holder = meta(conn, API_DECLARED_PREFIX + key)
-    if holder is not None and holder != session_id:
+    """Register ``key`` to ``session_id`` once. The claim is the insert itself: a conflict waits for the competing transaction, and
+    only a holder that is this session passes, so of two sessions declaring one key exactly one wins and the other refuses."""
+    claimed = conn.execute(_RECEIPT_ONCE + " RETURNING 1", (API_DECLARED_PREFIX + key, session_id)).fetchone()
+    if claimed is None and meta(conn, API_DECLARED_PREFIX + key) != session_id:
         raise AuthorityRefusal("admission_conflict")
-    conn.execute(_RECEIPT_ONCE, (API_DECLARED_PREFIX + key, session_id))
 
 
 def _heal_replacement(conn: psycopg.Connection, caller: str, holder: str) -> bool:
