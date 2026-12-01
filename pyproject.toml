@@ -240,6 +240,9 @@ uvloop = [
 # Native Anthropic provider — only needed when provider=anthropic (not via
 # OpenRouter or other aggregators).
 anthropic = ["anthropic==0.125.0"] # CVE-2026-34450, CVE-2026-34452
+# Postgres persistence backend (persistence/postgres) — only for deployments
+# that store sessions in Postgres instead of SQLite.
+postgres = ["psycopg[binary,pool]>=3.2,<4; sys_platform != 'android'"]
 # Web search backends — each only loaded when the user picks it as their
 # search provider (configured via `hermes tools` or config.yaml).
 exa = ["exa-py==2.26.0"]
@@ -574,6 +577,7 @@ dev = [
 test = [
   "distlib==0.4.4; sys_platform == 'win32'",
   "anthropic==0.125.0",
+  "psycopg[binary,pool]>=3.2,<4; sys_platform != 'android'",
 ]
 
 [build-system]
