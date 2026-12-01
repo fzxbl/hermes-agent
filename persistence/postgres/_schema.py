@@ -5,6 +5,9 @@ names. Type mapping: INTEGER -> bigint, REAL -> double precision, BLOB -> bytea,
 (JSON columns stay text, as in sqlite). Flag columns stay 0/1 integers so ``active = 1`` means the
 same thing on both backends. AUTOINCREMENT ids are ``bigint GENERATED ALWAYS AS IDENTITY``.
 
+The one function it defines, ``cfg_marker``, reads a JSON marker of a text cell and answers NULL for a cell that is not
+JSON (sqlite's ``json_extract`` over ``json_valid``), so lineage predicates never fail on a damaged ``model_config``.
+
 Deliberately absent: the FTS5 shadow tables (``pg_trgm`` GIN indexes cover the same columns), the
 sqlite triggers (repositories maintain ``transcript_revision`` / ``display_order`` / ``message_uid``
 themselves), and the worker ledger and hosted-room tables, which this backend does not serve yet.
@@ -22,6 +25,17 @@ SCHEMA_VERSION = 1
 _EXTENSION_SQL = "CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public"
 
 SCHEMA_SQL = """
+-- A JSON marker of a text cell, NULL when the cell is not JSON or not an object holding the key (sqlite's
+-- json_extract over json_valid). ``model_config`` is a text column a damaged row may hold garbage in.
+CREATE OR REPLACE FUNCTION cfg_marker(cfg text, marker text) RETURNS text
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $fn$
+BEGIN
+    RETURN cfg::jsonb ->> marker;
+EXCEPTION WHEN others THEN
+    RETURN NULL;
+END
+$fn$;
+
 CREATE TABLE IF NOT EXISTS schema_version (
     version bigint NOT NULL
 );

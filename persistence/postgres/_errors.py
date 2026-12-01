@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 import psycopg
+from psycopg_pool import PoolClosed
 
 from persistence import DiskFull, PermanentStoreError, PersistenceError, StoreContention, TransientStoreError
 
@@ -51,5 +52,7 @@ def translated() -> Iterator[None]:
     """Raise the driver's failures as the contract's error family, chaining the original."""
     try:
         yield
+    except PoolClosed as exc:  # a handle used after its pool was closed under it (a profile delete, a reopen)
+        raise PermanentStoreError(str(exc)) from exc
     except psycopg.Error as exc:
         raise classify(exc)(str(exc)) from exc

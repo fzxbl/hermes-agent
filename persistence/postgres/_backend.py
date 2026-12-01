@@ -239,12 +239,16 @@ class PostgresStore:
             if factory is not None:
                 setattr(self, attribute, factory(self))
 
-    def connection(self) -> AbstractContextManager[psycopg.Connection]:
+    def connection(self, *, reacquire: bool = True) -> AbstractContextManager[psycopg.Connection]:
         """A pooled connection with ``search_path`` pinned to this profile's schema; repositories run their SQL on
         it and wrap access in ``translated``. On a writable backend the first call creates the schema and runs
-        ``init_schema`` (idempotent), so the store comes to exist on first use."""
-        self._ensure_initialized()
-        return self._pool.connection()
+        ``init_schema`` (idempotent), so the store comes to exist on first use. A handle whose pool was closed
+        under it (a ``reopen``) reacquires the backend's current pool for its schema, as a restarted holder does;
+        ``reacquire=False`` refuses instead (``PoolClosed``, which ``translated`` raises as ``PermanentStoreError``),
+        for a read that must not open a store being deleted."""
+        pool = self._backend._pool(self.scope.hermes_home_key, self._pool.schema) if reacquire and self._pool.closed else self._pool
+        self._ensure_initialized(pool)
+        return pool.connection()
 
     def is_initialized(self) -> bool:
         """Whether the profile schema has been created and stamped; never creates it."""
@@ -253,12 +257,12 @@ class PostgresStore:
     def ready(self) -> None:
         """The eager open: create and migrate the schema now (writable backends), so an unreachable server or a
         failed migration raises here and the store exists before its first verb."""
-        self._ensure_initialized()
+        self._ensure_initialized(self._pool)
 
-    def _ensure_initialized(self) -> None:
+    def _ensure_initialized(self, pool: ProfilePool) -> None:
         if not self.read_only:
             with translated():
-                self._pool.ensure_ready(init_schema)
+                pool.ensure_ready(init_schema)
 
     def serves_same_store(self, other: object) -> bool:
         """Whether ``other`` reads and writes through this handle's pool: the same schema and the same backend

@@ -74,6 +74,10 @@ class ProfilePool:
     def schema(self) -> str:
         return self._schema
 
+    @property
+    def closed(self) -> bool:
+        return self._pool.closed
+
     @contextmanager
     def connection(self) -> Iterator[psycopg.Connection]:
         with self._pool.connection() as conn:
