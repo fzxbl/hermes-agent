@@ -21,7 +21,7 @@ from ..conversation.sessions_delete import _delegate_children
 from . import runtime_local as local
 
 __all__ = ["delete_targets", "local_snapshot", "require_idle", "require_not_executing", "require_target_advanceable", "revision_conflict",
-           "stale_generation", "validate_prepared"]
+           "runtime_lineage", "stale_generation", "validate_prepared"]
 
 _EDGES_SQL = (
     "SELECT child.id FROM sessions parent JOIN sessions child ON child.parent_session_id = parent.id "
@@ -66,6 +66,25 @@ def require_idle(conn: psycopg.Connection, session_ids: Iterable[str]) -> None:
     for sid in session_ids:
         _refuse_by(conn, sid, ("queued", "started", "unknown"))
         _require_transcript_unleased(conn, sid)
+
+
+def runtime_lineage(conn: psycopg.Connection, session_id: str) -> set[str]:
+    """The ids whose durable work owns ``session_id``'s runtime: the id, its receipt's physical target, the local owner that
+    routes to it, and every compression relative of those."""
+    targets = {session_id, local.physical_target(conn, session_id)}
+    row = conn.execute("SELECT chat_id FROM sessions WHERE id = %s", (session_id,)).fetchone()
+    if row and row[0]:
+        saved = local.receipt(conn, row[0])
+        if saved is not None and session_id in saved.get("lineage", [row[0]]):
+            targets.update({row[0], local.physical_target(conn, row[0])})
+    frontier = list(targets)
+    for _ in range(CHAIN_CAP):
+        found = {nxt for sid in frontier for (nxt,) in conn.execute(_EDGES_SQL, (sid, sid)).fetchall()} - targets
+        if not found:
+            return targets
+        targets.update(found)
+        frontier = list(found)
+    raise AuthorityRefusal("storage_unavailable")
 
 
 def delete_targets(conn: psycopg.Connection, session_id: str, rule: Optional[OwnerRule] = None) -> list[str]:

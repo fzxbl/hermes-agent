@@ -23,7 +23,38 @@ from ._message_coverage import PRUNE_FIXED, carried_ids, held_mismatches, proved
 from ._message_display import display_identity, display_key
 from ._message_guards import merge_model_config, require_session, session_exists, verify_lease, verify_turn_lease
 
-__all__ = ["MessageCompaction"]
+__all__ = ["MessageCompaction", "compact_on"]
+
+
+def compact_on(conn: psycopg.Connection, session_id: SessionId, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark] = None,
+               carried_tail_count: int = 0, lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None,
+               carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None,
+               held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
+    """The compaction commit inside the caller's transaction."""
+    lock_ids(conn, [session_id])
+    verify_lease(conn, session_id, lock_holder)
+    if model_config_patch is not None and not session_exists(conn, session_id):
+        raise ValueError(f"Session not found: {session_id}")
+    session_rows = store.load_session(conn, session_id)
+    if held_for_cas and held_mismatches(session_rows, held_for_cas):
+        raise HeldRowRewritten(session_id)
+    if replacement:
+        require_session(conn, session_id)
+    active = [row for row in session_rows if row.visibility is RowVisibility.ACTIVE]
+    floor = None if watermark is None else int(watermark.last_active or 0)
+    rewound, tail = superseded(active, replacement, carried_tail_count, carried_ids(active, carried),
+                               proved_ids(active, coverage, floor), watermark)
+    for row in active:
+        row.visibility = RowVisibility.REWOUND if row.id in rewound else RowVisibility.COMPACTION_ARCHIVED
+    store.set_visibility(conn, active)
+    inserted = store.insert_rows(conn, session_id, replacement)
+    store.clone_rows(conn, session_id, tail)
+    store.recount(conn, session_id)
+    if model_config_patch is not None:
+        merge_model_config(conn, session_id, model_config_patch)
+    store.sync_display(conn, session_id)
+    count = int(conn.execute("SELECT COUNT(*) FROM messages WHERE session_id = %s AND active = 1", (session_id,)).fetchone()[0])
+    return CompactionResult(active_count=count, rows=tuple(row_stamp(row) for row in inserted))
 
 
 class MessageCompaction:
@@ -37,30 +68,8 @@ class MessageCompaction:
                 carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None,
                 held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
         with translated(), self._store.connection() as conn:
-            lock_ids(conn, [session_id])
-            verify_lease(conn, session_id, lock_holder)
-            if model_config_patch is not None and not session_exists(conn, session_id):
-                raise ValueError(f"Session not found: {session_id}")
-            session_rows = store.load_session(conn, session_id)
-            if held_for_cas and held_mismatches(session_rows, held_for_cas):
-                raise HeldRowRewritten(session_id)
-            if replacement:
-                require_session(conn, session_id)
-            active = [row for row in session_rows if row.visibility is RowVisibility.ACTIVE]
-            floor = None if watermark is None else int(watermark.last_active or 0)
-            rewound, tail = superseded(active, replacement, carried_tail_count, carried_ids(active, carried),
-                                       proved_ids(active, coverage, floor), watermark)
-            for row in active:
-                row.visibility = RowVisibility.REWOUND if row.id in rewound else RowVisibility.COMPACTION_ARCHIVED
-            store.set_visibility(conn, active)
-            inserted = store.insert_rows(conn, session_id, replacement)
-            store.clone_rows(conn, session_id, tail)
-            store.recount(conn, session_id)
-            if model_config_patch is not None:
-                merge_model_config(conn, session_id, model_config_patch)
-            store.sync_display(conn, session_id)
-            count = int(conn.execute("SELECT COUNT(*) FROM messages WHERE session_id = %s AND active = 1", (session_id,)).fetchone()[0])
-        return CompactionResult(active_count=count, rows=tuple(row_stamp(row) for row in inserted))
+            return compact_on(conn, session_id, replacement, watermark=watermark, carried_tail_count=carried_tail_count, lock_holder=lock_holder,
+                              model_config_patch=model_config_patch, carried=carried, coverage=coverage, held_for_cas=held_for_cas)
 
     def rewritten_held_row_ids(self, session_id: SessionId, held: Sequence[HeldMessage]) -> tuple[MessageId, ...]:
         with translated(), self._store.connection() as conn:

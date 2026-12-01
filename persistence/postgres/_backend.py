@@ -29,7 +29,7 @@ from typing import Any, Callable, Mapping, Optional
 
 import psycopg
 
-from persistence import AwaitableStore, PersistenceCapabilities, ProfileScope, StorageProbe, StorageState
+from persistence import AwaitableStore, PersistenceCapabilities, ProfileScope, StorageProbe, StorageState, StoreReplaced
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported
 
 from ._errors import translated
@@ -249,6 +249,13 @@ class PostgresStore:
         pool = self._backend._pool(self.scope.hermes_home_key, self._pool.schema) if reacquire and self._pool.closed else self._pool
         self._ensure_initialized(pool)
         return pool.connection()
+
+    def require_current(self) -> None:
+        """Raise ``StoreReplaced`` when this handle's pool was superseded while the backend is still open (``replace_store``,
+        ``reopen``), so a write that must not land through a re-acquired pool refuses; a closed backend raises ``RuntimeError``."""
+        if self._pool.closed:
+            self._backend._require_open()
+            raise StoreReplaced("the store was replaced under this handle")
 
     def is_initialized(self) -> bool:
         """Whether the profile schema has been created and stamped; never creates it."""

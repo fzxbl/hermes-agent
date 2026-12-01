@@ -1,10 +1,8 @@
 """The command handlers ``mutate`` runs inside its write.
 
 Each handler takes the transaction's connection and returns ``(affected ids, projection)``: the ids whose revision the commit
-advances and the fields the receipt adds. Limits of this backend: ``reset``, ``branch``, ``compress`` and ``import`` run their
-fences (the local receipt, its lineage, the idle and advanceable guards, the prepared snapshot) and then refuse
-``CapabilityUnsupported``: their publication builds gateway routing entries, compression bodies and import projections that
-this backend does not serve yet.
+advances and the fields the receipt adds. ``reset``, ``branch`` and ``compress`` (``runtime_publish``) and ``import`` (``runtime_import``) run their
+fences (the local receipt, its lineage, the idle and advanceable guards, the prepared snapshot) and publish inside the same transaction.
 """
 
 from __future__ import annotations
@@ -19,7 +17,7 @@ from persistence import RowVisibility
 from persistence.authority.runtime import COMPACTED_TARGET_DETAIL, MutationCommand, PreparedMutation
 from persistence.authority.vocabulary import OwnerRule
 from persistence.core.canonical import canonical_json
-from persistence.core.errors import AuthorityRefusal, CapabilityUnsupported
+from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import MessageId
 from persistence.conversation.messages import RewindTargetUnavailable
 from persistence.conversation.sessions import TitleSource, sanitize_title
@@ -28,7 +26,7 @@ from session_rules.turns import typed_prompt_content
 
 from .._backend import PostgresStore
 from ..conversation import _message_rows as message_rows
-from ..conversation._common import CHAIN_CAP, LINEAGE_CTE, compression_tip, lock_ids, one, touch_prompts
+from ..conversation._common import LINEAGE_CTE, compression_tip, lock_ids, one, touch_prompts
 from ..conversation._message_display import _replay_dict
 from ..conversation._retirement import VIEWER_CLOSE_PREFIX, local_conversation_ids, retire_sessions
 from ..conversation.messages_turns import MessageTurns
@@ -36,7 +34,9 @@ from ..conversation.sessions import _BUMP_GENERATION_SQL
 from ..conversation.sessions_delete import _remove_rows
 from ..conversation.sessions_titles_config import TitlesConfig, _retire_bot_chat, _set_lineage
 from . import runtime_guards as guards
+from . import runtime_publish as publish
 from . import runtime_local as local
+from .runtime_import import import_sessions
 from .runtime_picks import DEFERRED_PICK_PREFIX
 
 __all__ = ["apply_command"]
@@ -203,47 +203,22 @@ def _edit_policy(conn: psycopg.Connection, session_id: str, payload: Mapping[str
     return {session_id, snapshot.target}, {"edit_approval_policy": payload["policy"], "execution_generation": generation}
 
 
-def _receipt_target(conn: psycopg.Connection, session_id: str) -> tuple[dict[str, Any], str]:
-    saved = local.receipt(conn, session_id)
-    if saved is None:
-        raise AuthorityRefusal("runtime_coordination_required")
-    return saved, local.validate_lineage(conn, saved)
+def _reset(store: PostgresStore, conn: psycopg.Connection, session_id: str, payload: Mapping[str, Any], prepared: Optional[PreparedMutation]) -> Handled:
+    return publish.reset(store, conn, session_id)
 
 
-def _reset(conn: psycopg.Connection, session_id: str, payload: Mapping[str, Any], prepared: Optional[PreparedMutation]) -> Handled:
-    """The reset fences; the publication is a limit of this backend."""
-    _saved, target = _receipt_target(conn, session_id)
-    guards.require_target_advanceable(conn, list(dict.fromkeys([session_id, target])))
-    raise CapabilityUnsupported("mutation.reset")
+def _branch(store: PostgresStore, conn: psycopg.Connection, session_id: str, payload: Mapping[str, Any], prepared: Optional[PreparedMutation]) -> Handled:
+    return publish.branch(store, conn, session_id, payload, prepared)
 
 
-def _branch(conn: psycopg.Connection, session_id: str, payload: Mapping[str, Any], prepared: Optional[PreparedMutation]) -> Handled:
-    """The branch fences; the publication is a limit of this backend."""
-    saved, target = _receipt_target(conn, session_id)
-    guards.require_idle(conn, list(dict.fromkeys([session_id, target])))
-    parent_policy = saved["policy"]
-    if prepared is None:
-        if parent_policy.get("editor_mcp_json"):
-            raise AuthorityRefusal("runtime_coordination_required")
-    elif parent_policy.get("editor_mcp_json") != prepared.values["parent_editor_mcp_json"]:
-        raise guards.revision_conflict(session_id)
-    through = payload.get("through_message_id")
-    if through is not None:
-        row = message_rows.load_row(conn, target, through)
-        if row is None or row.visibility is not RowVisibility.ACTIVE:
-            raise AuthorityRefusal("invalid_params")
-    raise CapabilityUnsupported("mutation.branch")
-
-
-def _compress(conn: psycopg.Connection, session_id: str, payload: Mapping[str, Any], prepared: Optional[PreparedMutation]) -> Handled:
-    guards.validate_prepared(conn, session_id, prepared)
-    raise CapabilityUnsupported("mutation.compress")
+def _compress(store: PostgresStore, conn: psycopg.Connection, session_id: str, payload: Mapping[str, Any], prepared: Optional[PreparedMutation]) -> Handled:
+    return publish.compress(store, conn, session_id, prepared)
 
 
 _PREPARED: dict[str, Callable[..., Handled]] = {
     "model": _model, "reasoning": _reasoning, "workspace": _workspace, "editor_mcp": _editor_mcp, "edit_policy": _edit_policy,
-    "reset": _reset, "branch": _branch, "compress": _compress,
 }
+_PUBLISHING: dict[str, Callable[..., Handled]] = {"reset": _reset, "branch": _branch, "compress": _compress}
 
 
 def apply_command(store: PostgresStore, conn: psycopg.Connection, session_id: str, command: MutationCommand, payload: Mapping[str, Any],
@@ -254,8 +229,10 @@ def apply_command(store: PostgresStore, conn: psycopg.Connection, session_id: st
         return _PREPARED[operation](conn, session_id, payload, prepared)
     if operation == "delete":
         return _delete(conn, session_id, media_root, owner)
+    if operation in _PUBLISHING:
+        return _PUBLISHING[operation](store, conn, session_id, payload, prepared)
     if operation == "import":
-        raise CapabilityUnsupported("mutation.import")
+        return import_sessions(conn, session_id, payload, owner)
     if operation == "rewind":
         return _rewind(conn, session_id, payload)
     return _metadata(store, conn, session_id, payload)

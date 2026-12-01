@@ -11,7 +11,7 @@ from process_identity import holder_process_is_dead
 
 from ._common import explicit_fork, one
 
-__all__ = ["guarded_ids"]
+__all__ = ["guarded_ids", "lease_key"]
 
 
 def _stale(expires_at: float, holder: str, now: float) -> bool:
@@ -19,7 +19,7 @@ def _stale(expires_at: float, holder: str, now: float) -> bool:
     return float(expires_at) <= now or holder_process_is_dead(holder)
 
 
-def _lease_key(conn: psycopg.Connection, session_id: str) -> str:
+def lease_key(conn: psycopg.Connection, session_id: str) -> str:
     """The conversation a session's turn lease is keyed by: its compression chain's root."""
     sql = "SELECT id, parent_session_id, source, model_config, end_reason FROM sessions WHERE id = %s"
     current = one(conn, sql, (session_id,))
@@ -44,7 +44,7 @@ def _guarded(conn: psycopg.Connection, session_id: str, now: float) -> bool:
             conn.execute("DELETE FROM compression_locks WHERE session_id = %s AND holder = %s", (session_id, lock[0]))
         else:
             return True
-    key = _lease_key(conn, session_id)
+    key = lease_key(conn, session_id)
     lease = conn.execute("SELECT holder, expires_at FROM session_turn_leases WHERE conversation_id = %s", (key,)).fetchone()
     if lease is None:
         return False

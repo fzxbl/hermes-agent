@@ -13,7 +13,7 @@ from persistence.conversation.sessions import END_REASON_COMPRESSION, parse_mode
 from persistence.core.identity import JsonValue, SessionId
 
 from ._common import compression_tip
-from ._guards import _lease_key, _stale
+from ._guards import lease_key, _stale
 from .sessions_titles_config import _merge
 
 __all__ = [
@@ -48,7 +48,7 @@ def verify_turn_lease(conn: psycopg.Connection, session_id: str, holder: Optiona
     starved-refresher rule). A caller that must refuse for another reason afterwards verifies with ``renew=False`` first."""
     if not holder:
         return
-    key = _lease_key(conn, session_id)
+    key = lease_key(conn, session_id)
     live = conn.execute("SELECT holder, expires_at FROM session_turn_leases WHERE conversation_id = %s FOR UPDATE", (key,)).fetchone()
     if live is None or live[0] != holder:
         raise TurnLeaseLost(SessionId(session_id))
@@ -64,7 +64,7 @@ def _lease_rows(conn: psycopg.Connection, session_id: str) -> list[tuple[str, st
     now = time.time()
     found = []
     for kind, table, column in _LEASES:
-        key = session_id if kind == "compaction" else _lease_key(conn, session_id)
+        key = session_id if kind == "compaction" else lease_key(conn, session_id)
         row = conn.execute(f"SELECT holder, expires_at FROM {table} WHERE {column} = %s", (key,)).fetchone()
         if row is not None:
             found.append((kind, table, column, key, not _stale(row[1], row[0], now)))

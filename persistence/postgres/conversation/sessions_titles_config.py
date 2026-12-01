@@ -29,7 +29,7 @@ from ._common import (
     own_profile, session_record, store_prompt, touch_prompts,
 )
 
-__all__ = ["TitlesConfig", "unarchive_auto_lineage"]
+__all__ = ["TitlesConfig", "next_title_on", "unarchive_auto_lineage"]
 
 _RANK = {TitleSource.DERIVED.value: 0, TitleSource.LLM.value: 1, TitleSource.USER.value: 2}
 _NUMBERED = re.compile(r"^(.*?) #(\d+)$")
@@ -97,6 +97,17 @@ def _merge(config: dict[str, Any], patch: Mapping[str, Any]) -> Optional[str]:
         else:
             config[key] = value
     return json.dumps(config) if config else None
+
+
+def next_title_on(conn: psycopg.Connection, base_title: str) -> str:
+    """The next free name in ``base_title``'s lineage (``name``, ``name #2``, ...), read on the caller's connection."""
+    match = _NUMBERED.match(base_title)
+    base = match.group(1) if match else base_title
+    titles = [row[0] for row in conn.execute("SELECT title FROM sessions WHERE title = %s OR title LIKE %s", (base, f"{escape_like(base)} #%")).fetchall()]
+    if not titles:
+        return base
+    numbers = [int(m.group(2)) for m in map(_NUMBERED.match, titles) if m]  # the unnumbered original counts as #1
+    return f"{base} #{max([1, *numbers]) + 1}"
 
 
 class TitlesConfig:
@@ -203,15 +214,8 @@ class TitlesConfig:
         return SessionId(numbered[0]) if numbered else (exact.session_id if exact else None)
 
     def next_title_in_lineage(self, base_title: str) -> str:
-        match = _NUMBERED.match(base_title)
-        base = match.group(1) if match else base_title
         with translated(), self._store.connection() as conn:
-            titles = [row[0] for row in conn.execute("SELECT title FROM sessions WHERE title = %s OR title LIKE %s",
-                                                     (base, f"{escape_like(base)} #%")).fetchall()]
-        if not titles:
-            return base
-        numbers = [int(m.group(2)) for m in map(_NUMBERED.match, titles) if m]  # the unnumbered original counts as #1
-        return f"{base} #{max([1, *numbers]) + 1}"
+            return next_title_on(conn, base_title)
 
     def title_holder(self, title: str, *, excluding: SessionId) -> Optional[SessionId]:
         if not title:

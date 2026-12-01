@@ -22,4 +22,10 @@ Modules:
 - ``bindings_history``: ``authorize_history`` and ``history_binding``.
 - ``bindings_reads``: the receipt, mark, lineage, adoption-scan, hand-off-head and boot reads.
 - ``bindings_lineage``: the receipt codec, the routed entry, ``advance_local_target`` and the adoptable compression steps.
+- ``coordination``: the ``CoordinationRepository`` assembly; it forwards each verb to the module that owns it.
+- ``coordination_leases``: the compression lock, the turn lease and the hygiene streak.
+- ``coordination_handoffs``: the handoff transitions and the settled check.
+- ``coordination_delegations``: the delegation ledger, its delivery claims, sweeps and replay.
+- ``coordination_subagents``: the resumable subagent records and the boot recovery's subagent half.
+- ``coordination_obligations``: the delivery-obligation ledger and its sweeps.
 """

@@ -28,7 +28,7 @@ from .bindings_lineage import (
     with_adopted_compression,
 )
 
-__all__ = ["Resets", "hand_off_conversations", "moved_receipts"]
+__all__ = ["Resets", "hand_off_conversations", "local_child", "moved_receipts", "title_follows_head"]
 
 _LANE = ("session_key", "source", "user_id", "chat_id", "chat_type", "thread_id", "display_name", "origin_json", "transport_profile")
 _INHERITED = ("git_branch", "git_repo_root", "user_id", "session_key", "chat_id", "chat_type", "thread_id", "display_name", "origin_json",
@@ -67,7 +67,7 @@ def _segment_root(conn: psycopg.Connection, segments: list[str], target: str) ->
     return segments[index]
 
 
-def _title_follows_head(conn: psycopg.Connection, owner: str, head: str) -> None:
+def title_follows_head(conn: psycopg.Connection, owner: str, head: str) -> None:
     """The conversation's name moves to its head over a title of lower provenance there."""
     row = conn.execute("SELECT title, title_source, hidden FROM sessions WHERE id = %s", (owner,)).fetchone()
     if head == owner or row is None or not row[0]:
@@ -94,18 +94,20 @@ def hand_off_conversations(conn: psycopg.Connection, moved: Mapping[str, tuple[s
         segments = list(dict.fromkeys([owner, *lineage]))
         conn.execute(f"UPDATE sessions SET ({columns}) = (SELECT {columns} FROM sessions WHERE id = %s) WHERE id = ANY(%s) AND id <> %s",
                      (target, segments, target))
-        _title_follows_head(conn, owner, _segment_root(conn, segments, target))
+        title_follows_head(conn, owner, _segment_root(conn, segments, target))
         handed[owner] = (target, source)
     for owner in handed:
         conn.execute("DELETE FROM state_meta WHERE key IN (%s, %s)", (RECEIPT_PREFIX + owner, local.LEGACY_PREFIX + owner))
     return handed
 
 
-def _reset_child(store: PostgresStore, conn: psycopg.Connection, parent: Mapping[str, Any], child_id: str, policy: Mapping[str, Any]) -> None:
-    """Insert the reset child: routing, owner and display columns copied from the parent, no pin or archive state."""
+def local_child(store: PostgresStore, conn: psycopg.Connection, parent: Mapping[str, Any], child_id: str, policy: Mapping[str, Any],
+                config: Mapping[str, Any]) -> None:
+    """Insert a local child of ``parent`` (a reset or a branch): routing, owner and display columns copied from the parent, no pin
+    or archive state, ``config`` as its model config."""
     created = created_surface(parent["created_source"]) or created_surface(policy["source"])
     conn.execute(_INSERT_CHILD, (child_id, policy["source"], created, policy["model"], parent["id"],
-                                 json.dumps({"_reset_from": parent["id"]}), policy["cwd"] or parent["cwd"],
+                                 json.dumps(dict(config)), policy["cwd"] or parent["cwd"],
                                  parent["profile_name"] or own_profile(store.scope), time.time(), *(parent[name] for name in _INHERITED)))
 
 
@@ -146,7 +148,7 @@ class Resets:
             if local.validate_lineage(conn, receipt) != parent_id:
                 raise AuthorityRefusal("admission_conflict")
             guards.require_not_executing(conn, list(dict.fromkeys([logical_id, parent_id])))
-            _reset_child(self._store, conn, parent, child_id, receipt["policy"])
+            local_child(self._store, conn, parent, child_id, receipt["policy"], {"_reset_from": parent_id})
             _Lifecycle._stamp_end(conn, "UPDATE sessions SET ended_at = %s, end_reason = 'session_reset' WHERE id = %s",
                                   (time.time(), parent_id), parent_id, "session_reset")
             advance_local_target(conn, parent_id, child_id, entry=json.loads(canonical_json(dict(entry))))

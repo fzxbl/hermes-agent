@@ -26,7 +26,7 @@ from ._common import CHAIN_CAP, CHAIN_STEP_SQL, CONTINUATION_EDGE, lock_ids, one
 from ._message_codec import StoredRow, payload, row_stamp
 from .sessions_titles_config import unarchive_auto_lineage
 
-__all__ = ["LineagePublish"]
+__all__ = ["LineagePublish", "publish_on"]
 
 # created_source values that are no creation provenance.
 _UNSET = (None, "", "unknown", "local")
@@ -102,6 +102,53 @@ def stamp_ancestors(conn: psycopg.Connection, session_id: str) -> int:
     return stamped
 
 
+def _admit(conn: psycopg.Connection, parent_session_id: SessionId, parent: Optional[Mapping[str, Any]], handoff: Sequence[NewMessage],
+           child: CompressionChild) -> None:
+    if parent is None:
+        raise CompressionPublishRefused(parent_session_id, f"Compression parent not found: {parent_session_id}")
+    if parent["ended_at"] is not None and not is_automatic_end_reason(parent["end_reason"]):
+        raise CompressionPublishRefused(parent_session_id, f"Compression parent already ended: {parent_session_id}")
+    if not handoff:
+        raise CompressionPublishRefused(parent_session_id, "Compression child handoff must not be empty")
+    if conn.execute("SELECT 1 FROM sessions WHERE id = %s", (child.session_id,)).fetchone() is not None:
+        raise Conflict("session", str(child.session_id))
+
+
+def publish_on(conn: psycopg.Connection, store_: PostgresStore, parent_session_id: SessionId, child: CompressionChild,
+               handoff: Sequence[NewMessage], *, compression_lock_holder: Optional[str] = None, require_compression_lease: bool = True,
+               require_lease_refresh: bool = False, lease_ttl_seconds: float = 300.0, watermark: Optional[MessageId] = None,
+               watermark_ceiling: Optional[MessageId] = None) -> tuple[RowStamp, ...]:
+    """Publish a compression continuation inside the caller's transaction: lock parent and child, take the lease, close the parent,
+    insert the child with its handoff rows and the tail past the watermark, stamp the ancestors and lift an automatic archive."""
+    parent_id = str(parent_session_id)
+    lock_ids(conn, [parent_id, child.session_id])
+    # A refresh by the holder lands first, so a lease that just expired still admits it; it commits only with the publish.
+    if require_lease_refresh and compression_lock_holder:
+        conn.execute("UPDATE compression_locks SET expires_at = %s WHERE session_id = %s AND holder = %s",
+                     (time.time() + lease_ttl_seconds, parent_id, compression_lock_holder))
+    lock = conn.execute("SELECT holder, expires_at FROM compression_locks WHERE session_id = %s", (parent_id,)).fetchone()
+    if require_compression_lease and (lock is None or not compression_lock_holder or lock[0] != compression_lock_holder
+                                      or float(lock[1]) <= time.time()):
+        raise CompressionBusy(parent_session_id)
+    parent = one(conn, _PARENT_SQL, (parent_id,))
+    _admit(conn, parent_session_id, parent, handoff, child)
+    if parent["ended_at"] is not None:
+        conn.execute("UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = %s", (parent_id,))
+    parent_rows = store.load_session(conn, parent_id)
+    conn.execute(_INSERT_SQL, _child_values(conn, store_, parent, parent_id, child))
+    published = store.insert_rows(conn, child.session_id, _carry_timestamps(
+        [row for row in parent_rows if row.visibility is RowVisibility.ACTIVE], handoff))
+    if watermark is not None:
+        store.clone_rows(conn, child.session_id, [
+            row for row in parent_rows if row.visibility is RowVisibility.ACTIVE and row.id > int(watermark)
+            and (watermark_ceiling is None or row.id <= int(watermark_ceiling))])
+    conn.execute("UPDATE sessions SET ended_at = %s, end_reason = %s WHERE id = %s", (time.time(), END_REASON_COMPRESSION, parent_id))
+    stamp_ancestors(conn, child.session_id)
+    if parent["archived"]:
+        unarchive_auto_lineage(conn, child.session_id)
+    return tuple(row_stamp(row) for row in published)
+
+
 class LineagePublish:
     """Publish, reopen, finalize and stamp over the bound profile's sessions."""
 
@@ -112,47 +159,10 @@ class LineagePublish:
                                   compression_lock_holder: Optional[str] = None, require_compression_lease: bool = True,
                                   require_lease_refresh: bool = False, lease_ttl_seconds: float = 300.0, watermark: Optional[MessageId] = None,
                                   watermark_ceiling: Optional[MessageId] = None) -> tuple[RowStamp, ...]:
-        parent_id = str(parent_session_id)
         with translated(), self._store.connection() as conn:
-            lock_ids(conn, [parent_id, child.session_id])
-            # A refresh by the holder lands first, so a lease that just expired still admits it; it commits only with the publish.
-            if require_lease_refresh and compression_lock_holder:
-                conn.execute("UPDATE compression_locks SET expires_at = %s WHERE session_id = %s AND holder = %s",
-                             (time.time() + lease_ttl_seconds, parent_id, compression_lock_holder))
-            lock = conn.execute("SELECT holder, expires_at FROM compression_locks WHERE session_id = %s", (parent_id,)).fetchone()
-            if require_compression_lease and (lock is None or not compression_lock_holder or lock[0] != compression_lock_holder
-                                              or float(lock[1]) <= time.time()):
-                raise CompressionBusy(parent_session_id)
-            parent = one(conn, _PARENT_SQL, (parent_id,))
-            self._admit(conn, parent_session_id, parent, handoff, child)
-            if parent["ended_at"] is not None:
-                conn.execute("UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = %s", (parent_id,))
-            parent_rows = store.load_session(conn, parent_id)
-            conn.execute(_INSERT_SQL, _child_values(conn, self._store, parent, parent_id, child))
-            published = store.insert_rows(conn, child.session_id, _carry_timestamps(
-                [row for row in parent_rows if row.visibility is RowVisibility.ACTIVE], handoff))
-            if watermark is not None:
-                store.clone_rows(conn, child.session_id, [
-                    row for row in parent_rows if row.visibility is RowVisibility.ACTIVE and row.id > int(watermark)
-                    and (watermark_ceiling is None or row.id <= int(watermark_ceiling))])
-            conn.execute("UPDATE sessions SET ended_at = %s, end_reason = %s WHERE id = %s",
-                         (time.time(), END_REASON_COMPRESSION, parent_id))
-            stamp_ancestors(conn, child.session_id)
-            if parent["archived"]:
-                unarchive_auto_lineage(conn, child.session_id)
-            return tuple(row_stamp(row) for row in published)
-
-    @staticmethod
-    def _admit(conn: psycopg.Connection, parent_session_id: SessionId, parent: Optional[Mapping[str, Any]], handoff: Sequence[NewMessage],
-               child: CompressionChild) -> None:
-        if parent is None:
-            raise CompressionPublishRefused(parent_session_id, f"Compression parent not found: {parent_session_id}")
-        if parent["ended_at"] is not None and not is_automatic_end_reason(parent["end_reason"]):
-            raise CompressionPublishRefused(parent_session_id, f"Compression parent already ended: {parent_session_id}")
-        if not handoff:
-            raise CompressionPublishRefused(parent_session_id, "Compression child handoff must not be empty")
-        if conn.execute("SELECT 1 FROM sessions WHERE id = %s", (child.session_id,)).fetchone() is not None:
-            raise Conflict("session", str(child.session_id))
+            return publish_on(conn, self._store, parent_session_id, child, handoff, compression_lock_holder=compression_lock_holder,
+                              require_compression_lease=require_compression_lease, require_lease_refresh=require_lease_refresh,
+                              lease_ttl_seconds=lease_ttl_seconds, watermark=watermark, watermark_ceiling=watermark_ceiling)
 
     def reopen_orphaned_compression(self, session_id: SessionId) -> bool:
         if not session_id:

@@ -256,6 +256,23 @@ CREATE TABLE IF NOT EXISTS resumable_subagents (
     expires_at double precision
 );
 
+CREATE TABLE IF NOT EXISTS delivery_obligations (
+    obligation_id text PRIMARY KEY,
+    session_key text NOT NULL,
+    platform text NOT NULL,
+    chat_id text NOT NULL,
+    thread_id text,
+    content text NOT NULL,
+    state text NOT NULL,
+    attempts bigint NOT NULL DEFAULT 0,
+    created_at double precision NOT NULL,
+    updated_at double precision NOT NULL,
+    owner_pid bigint,
+    owner_started_at bigint,
+    last_error text,
+    adapter_profile text
+);
+
 CREATE TABLE IF NOT EXISTS gateway_routing (
     scope text NOT NULL DEFAULT '',
     session_key text NOT NULL,
