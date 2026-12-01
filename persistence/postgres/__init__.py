@@ -2,6 +2,7 @@
 
 Modules:
 - ``_pool``: the per-profile connection pool, schema-name sanitising and the DSN lookup.
+- ``_errors``: SQLSTATE → contract error family translation (``translated``, ``classify``).
 """
 
 from __future__ import annotations
