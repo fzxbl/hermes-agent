@@ -4,8 +4,9 @@ One ``PostgresBackend`` holds the profiles one assembly was built for, each prof
 ``hermes_home_key`` mapped to one Postgres schema. ``open(scope)`` returns a ``PostgresStore`` handle
 bound to that one profile through a single ``ProfilePool``: every pooled connection pins
 ``search_path`` to the profile schema, so repository SQL names no schema and one profile never reads
-another's rows. Opening a writable backend ensures the schema exists and runs the idempotent
-``init_schema``; a read-only backend opens the pool but never creates or migrates. No verb takes a
+another's rows. A writable store creates its schema and runs the idempotent
+``init_schema`` on first use (the first repository connection or an eager ``ready()``), not in ``open``, so an
+untouched store probes as ``not initialized``; a read-only backend never creates or migrates. No verb takes a
 scope, and each handle's ``aio`` is the default awaitable view run on the backend's executor.
 
 Repository modules in this package call ``register_repository`` at import time with a factory that
@@ -28,9 +29,7 @@ from typing import Any, Callable, Mapping, Optional
 
 import psycopg
 
-from persistence import (
-    AwaitableStore, PersistenceCapabilities, PersistenceError, ProfileScope, StorageProbe, StorageState,
-)
+from persistence import AwaitableStore, PersistenceCapabilities, ProfileScope, StorageProbe, StorageState
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported
 
 from ._errors import translated
@@ -47,10 +46,10 @@ __all__ = [
 # The provider name an admin door reports when it refuses.
 _BACKEND_KIND = "postgres"
 
-# The repository attributes a store handle can carry, each once its repository registers. ``health`` is not here:
-# it is a baseline attribute every handle carries. The worker-ledger and hosted-room names stay for forward
+# The repository attributes a store handle can carry, each once its repository registers. The worker-ledger and hosted-room names stay for forward
 # compatibility; this backend does not serve those tables yet, so their repositories never register.
 CAPABILITY_ATTRIBUTES: tuple[str, ...] = (
+    "health",
     "sessions",
     "messages",
     "lineage",
@@ -121,25 +120,6 @@ def _store_executor() -> ThreadPoolExecutor:
         return _executor
 
 
-class PostgresStorageHealth:
-    """``StorageHealth`` for a Postgres profile: a readiness probe over the pool. No in-process corruption latch
-    (Postgres latches damage server-side), so the state is always OK and the probe reports a failed round-trip."""
-
-    def __init__(self, store: PostgresStore) -> None:
-        self._store = store
-
-    def storage_state(self) -> StorageState:
-        return StorageState.OK
-
-    def probe(self) -> StorageProbe:
-        try:
-            with translated(), self._store.connection() as conn:
-                conn.execute("SELECT 1").fetchone()
-        except PersistenceError as exc:
-            return StorageProbe(status="degraded", detail=type(exc).__name__)
-        return StorageProbe(status="ok", detail=None)
-
-
 class PostgresSchemaHealth:
     """``StorageHealth`` answered from the DSN and schema alone, without opening a store or running migrations: the
     probe reports ``not initialized`` while the schema is absent and degraded when the server is unreachable."""
@@ -184,8 +164,8 @@ class PostgresBackend:
 
     def open(self, scope: ProfileScope) -> PostgresStore:
         """A handle bound to ``scope``'s store, on this backend's current pool for its schema. On a writable backend
-        the first open of a schema ensures it exists and runs ``init_schema`` (idempotent); a read-only open never
-        creates or migrates. A profile this backend serves no schema for is refused with ``ValueError``."""
+        the schema is created and migrated by the first repository connection, not by ``open``, so a store nothing
+        has touched probes as ``not initialized``; a read-only backend never creates or migrates. A profile this backend serves no schema for is refused with ``ValueError``."""
         schema = self._scopes_to_schema.get(scope.hermes_home_key)
         if schema is None:
             raise ValueError(f"this Postgres backend serves no schema for {scope.profile_dir}")
@@ -198,22 +178,13 @@ class PostgresBackend:
 
     def _pool(self, key: str, schema: str) -> ProfilePool:
         """The current pool for one served schema, created on first touch in this backend generation. The writable
-        path ensures the schema and runs ``init_schema`` once, when the pool is created."""
+        schema is created lazily, on the first repository connection (see ``PostgresStore.connection``)."""
         with self._lock:
             self._require_open()
             existing = self._pools.get(key)
             if existing is not None:
                 return existing
         pool = ProfilePool(self._dsn, schema)
-        try:
-            if not self.read_only:
-                with translated():
-                    pool.ensure_schema()
-                    with pool.connection() as conn:
-                        init_schema(conn, schema)
-        except BaseException:
-            pool.close()
-            raise
         with self._lock:
             existing = self._pools.get(key)
             if existing is not None or self._closed:
@@ -263,7 +234,6 @@ class PostgresStore:
         self._backend = backend
         self._pool = pool
         self.aio = AwaitableStore(self)
-        self.health: PostgresStorageHealth = PostgresStorageHealth(self)
         for attribute in CAPABILITY_ATTRIBUTES:
             factory = _REPOSITORY_FACTORIES.get(attribute)
             if factory is not None:
@@ -271,12 +241,24 @@ class PostgresStore:
 
     def connection(self) -> AbstractContextManager[psycopg.Connection]:
         """A pooled connection with ``search_path`` pinned to this profile's schema; repositories run their SQL on
-        it and wrap access in ``translated``."""
+        it and wrap access in ``translated``. On a writable backend the first call creates the schema and runs
+        ``init_schema`` (idempotent), so the store comes to exist on first use."""
+        self._ensure_initialized()
         return self._pool.connection()
 
+    def is_initialized(self) -> bool:
+        """Whether the profile schema has been created and stamped; never creates it."""
+        return self._pool.is_initialized()
+
     def ready(self) -> None:
-        """The eager open: the pool, its schema and migrations were established when the backend opened this handle,
-        so an unreachable server or a failed migration already raised there."""
+        """The eager open: create and migrate the schema now (writable backends), so an unreachable server or a
+        failed migration raises here and the store exists before its first verb."""
+        self._ensure_initialized()
+
+    def _ensure_initialized(self) -> None:
+        if not self.read_only:
+            with translated():
+                self._pool.ensure_ready(init_schema)
 
     def serves_same_store(self, other: object) -> bool:
         """Whether ``other`` reads and writes through this handle's pool: the same schema and the same backend

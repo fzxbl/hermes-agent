@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Callable
 
 import psycopg
 from psycopg import sql
@@ -65,6 +67,8 @@ class ProfilePool:
             kwargs={"options": f"-c search_path={self._schema}"},
             open=True,
         )
+        self._ready = False
+        self._ready_lock = threading.Lock()
 
     @property
     def schema(self) -> str:
@@ -74,6 +78,25 @@ class ProfilePool:
     def connection(self) -> Iterator[psycopg.Connection]:
         with self._pool.connection() as conn:
             yield conn
+
+    def ensure_ready(self, init: Callable[[psycopg.Connection, str], None]) -> None:
+        """Create the schema and run ``init`` once for this pool, on the first call; later calls return at once."""
+        if self._ready:
+            return
+        with self._ready_lock:
+            if self._ready:
+                return
+            self.ensure_schema()
+            with self._pool.connection() as conn:
+                init(conn, self._schema)
+            self._ready = True
+
+    def is_initialized(self) -> bool:
+        """Whether the profile schema holds its ``schema_version`` stamp; reads only, never creates."""
+        with self._pool.connection() as conn:
+            if conn.execute("SELECT to_regclass('schema_version')").fetchone()[0] is None:
+                return False
+            return conn.execute("SELECT 1 FROM schema_version LIMIT 1").fetchone() is not None
 
     def ensure_schema(self) -> None:
         with self._pool.connection() as conn:

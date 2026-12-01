@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS schema_version (
 
 CREATE TABLE IF NOT EXISTS state_meta (
     key text PRIMARY KEY,
-    value text
+    value text,
+    seq bigint GENERATED ALWAYS AS IDENTITY
 );
 
 CREATE TABLE IF NOT EXISTS system_prompts (
