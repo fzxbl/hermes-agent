@@ -1,1 +1,1 @@
-"""Postgres repositories of the housekeeping family: ``state_meta`` and ``profile_identity``."""
+"""Postgres repositories of the housekeeping family: ``state_meta``, ``profile_identity`` and ``maintenance``."""

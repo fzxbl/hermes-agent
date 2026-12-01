@@ -73,7 +73,7 @@
 
 不实现（缺席、capability False）：`hosted_rooms`、`hosted_room_peers`、`hosted_room_replicas`、`hosted_room_driver`、`hosted_room_policy`、`hosted_room_attachments`、`worker_executions`。
 
-`maintenance`（`SessionMaintenance`，housekeeping）**倾向实现**：它可能在常驻路径（驱逐/压缩清理）被调用。规划阶段先验证；若确属会话生命周期必需则实现，若只被已关闭功能触发则缺席。
+`maintenance`（`SessionMaintenance`，housekeeping）**实现**（Task 18 已判定）：常驻路径调用它——`tui_gateway/session_reaper.py`（孤儿会话清扫与 backend 心跳登记/清除）、`tui_gateway/change_watcher.py`（session 投影摘要）、`session_retention.py` 与 `hermes_state.py`（自动 prune/归档）、`hermes_cli/cli_auto_maintenance.py`（ghost 清理）、`hermes_cli/worktree_ops.py`（保留工作树探测）、`hermes_cli/session_export.py`、`sessions_cmd.py`、`foreign_sessions_browser.py`、`lineage_adoption.py`（导出/导入）。均不依赖已关闭的 SERVICE/hosted-room/worker 功能，故不缺席。
 
 ### 7.4 capability 声明
 
