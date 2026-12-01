@@ -147,20 +147,27 @@ class MessageWrites:
     def replace_transcript(self, session_id: SessionId, messages: Sequence[NewMessage], mode: ReplaceMode, *,
                            reject_active_turn_lease: bool = False) -> ReplaceResult:
         with translated(), self._store.connection() as conn:
-            lock_ids(conn, [session_id])
-            write_guards(conn, session_id, reject_live=("compaction", "turn") if reject_active_turn_lease else (), insert=bool(messages))
-            kept: list[StoredRow] = []
-            if mode is ReplaceMode.DESTRUCTIVE:
-                store.delete_session_rows(conn, session_id)
-            elif mode is ReplaceMode.PRESERVE_EXISTING_ARCHIVE:
-                store.delete_session_rows(conn, session_id, active_only=True)
-            else:
-                kept = self._rewind_divergent(conn, session_id, messages)
-            inserted = store.insert_rows(conn, session_id, messages[len(kept):])
-            store.recount(conn, session_id)
-            store.sync_display(conn, session_id)
+            kept, inserted = self.replace_in_transaction(conn, session_id, messages, mode, reject_active_turn_lease=reject_active_turn_lease)
         # A kept row is stamped with only its stored id and uid: its stamp has no snapshot.
         return ReplaceResult(rows=(*(replace(row_stamp(row), db_row_snapshot=None) for row in kept), *(row_stamp(row) for row in inserted)))
+
+    @classmethod
+    def replace_in_transaction(cls, conn: psycopg.Connection, session_id: str, messages: Sequence[NewMessage], mode: ReplaceMode, *,
+                               reject_active_turn_lease: bool = False) -> tuple[list[StoredRow], list[StoredRow]]:
+        """The replace write on the caller's transaction: ``(kept, inserted)`` rows."""
+        lock_ids(conn, [session_id])
+        write_guards(conn, session_id, reject_live=("compaction", "turn") if reject_active_turn_lease else (), insert=bool(messages))
+        kept: list[StoredRow] = []
+        if mode is ReplaceMode.DESTRUCTIVE:
+            store.delete_session_rows(conn, session_id)
+        elif mode is ReplaceMode.PRESERVE_EXISTING_ARCHIVE:
+            store.delete_session_rows(conn, session_id, active_only=True)
+        else:
+            kept = cls._rewind_divergent(conn, session_id, messages)
+        inserted = store.insert_rows(conn, session_id, messages[len(kept):])
+        store.recount(conn, session_id)
+        store.sync_display(conn, session_id)
+        return kept, inserted
 
     @staticmethod
     def _rewind_divergent(conn: psycopg.Connection, session_id: str, messages: Sequence[NewMessage]) -> list[StoredRow]:

@@ -22,8 +22,9 @@ from session_rules.media import admission_media_references, hosted_document_refe
 from ._common import rows
 
 __all__ = [
-    "POLICY_PREFIX", "RETIRED_PREFIX", "SPILLOVER_PREFIX", "create_conflict", "is_retired", "local_conversation_ids",
-    "owned_lineage_ids", "retire_prunable", "retire_sessions",
+    "ADMISSION_PREFIX", "IDENTITY_PREFIX", "MEDIA_PREFIX", "POLICY_PREFIX", "RESULT_PREFIX", "RETIRED_PREFIX", "SPILLOVER_PREFIX",
+    "create_conflict", "decoded_result", "encoded_result", "is_retired", "local_conversation_ids", "owned_lineage_ids",
+    "retire_media", "retire_prunable", "retire_sessions",
 ]
 
 RETIRED_PREFIX = "gateway.retired_session.v1."
@@ -205,15 +206,15 @@ def _compact_result(conn: psycopg.Connection, admission_id: str) -> None:
     saved = conn.execute("SELECT value FROM state_meta WHERE key = %s", (RESULT_PREFIX + admission_id,)).fetchone()
     if saved is None:
         return
-    value = _decoded_result(saved[0])
+    value = decoded_result(saved[0])
     result = value.get("result")
     if isinstance(result, dict):
         value["result"] = {**{k: v for k, v in result.items() if k not in _TRANSCRIPT_FIELDS}, "messages": []}
     conn.execute("UPDATE state_meta SET value = %s WHERE key = %s",
-                 (canonical_json(_encoded_result(value)), RESULT_PREFIX + admission_id))
+                 (canonical_json(encoded_result(value)), RESULT_PREFIX + admission_id))
 
 
-def _encoded_result(result: Any) -> Any:
+def encoded_result(result: Any) -> Any:
     """The stored row keeps the reply once: the closing assistant message that carries exactly ``final_response`` stores
     ``content`` null with ``_stored: {v: 1, reply_ref: index}``; a result already carrying ``_stored`` is escaped."""
     if not isinstance(result, dict):
@@ -232,8 +233,8 @@ def _encoded_result(result: Any) -> Any:
     return {**result, "result": {**value, "messages": messages}, _STORED: {"v": 1, "reply_ref": last}}
 
 
-def _decoded_result(text: str) -> dict:
-    """Reverse :func:`_encoded_result` for a row carrying exactly its envelope; any other row is returned as stored."""
+def decoded_result(text: str) -> dict:
+    """Reverse :func:`encoded_result` for a row carrying exactly its envelope; any other row is returned as stored."""
     result = json.loads(text)
     if not isinstance(result, dict) or not isinstance(envelope := result.get(_STORED), dict):
         return result
@@ -252,7 +253,7 @@ def _decoded_result(text: str) -> dict:
     return result
 
 
-def _retire_media(conn: psycopg.Connection, payload: dict, request_id: str, media_root: Optional[str]) -> None:
+def retire_media(conn: psycopg.Connection, payload: dict, request_id: str, media_root: Optional[str]) -> None:
     hosted = hosted_document_references(request_id, payload, media_root) if media_root is not None else []
     references = [*admission_media_references(payload), *hosted, *payload.get("api_turn_v1", {}).get("media", [])]
     for reference in references:
@@ -267,7 +268,7 @@ def _retire_terminal_receipts(conn: psycopg.Connection, session_ids: Iterable[st
         if states:
             raise UnknownExecution("session", sid) if "unknown" in states else AuthorityRefusal("session_busy")
         for row in admissions:
-            _retire_media(conn, json.loads(row["payload_json"]), row["request_id"], media_root)
+            retire_media(conn, json.loads(row["payload_json"]), row["request_id"], media_root)
             # Keep the digest for exact retries, not another copy of user input and history.
             row.update(payload_json="{}", lineage_json="[]", retired_at=time.time())
             _compact_result(conn, row["admission_id"])
