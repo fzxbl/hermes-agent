@@ -140,6 +140,27 @@ class PostgresStorageHealth:
         return StorageProbe(status="ok", detail=None)
 
 
+class PostgresSchemaHealth:
+    """``StorageHealth`` answered from the DSN and schema alone, without opening a store or running migrations: the
+    probe reports ``not initialized`` while the schema is absent and degraded when the server is unreachable."""
+
+    def __init__(self, dsn: str, schema: str) -> None:
+        self._dsn = dsn
+        self._schema = schema
+
+    def storage_state(self) -> StorageState:
+        return StorageState.OK
+
+    def probe(self) -> StorageProbe:
+        try:
+            with psycopg.connect(self._dsn, connect_timeout=5) as conn:
+                row = conn.execute("SELECT 1 FROM information_schema.schemata WHERE schema_name = %s",
+                                   (self._schema,)).fetchone()
+        except psycopg.Error:
+            return StorageProbe(status="degraded", detail="OperationalError")
+        return StorageProbe(status="ok", detail=None) if row else StorageProbe(status="ok", detail="not initialized")
+
+
 class PostgresBackend:
     """Every profile one assembly was built for; ``open(scope)`` binds a handle to one of them. See the module
     docstring."""
@@ -252,6 +273,10 @@ class PostgresStore:
         """A pooled connection with ``search_path`` pinned to this profile's schema; repositories run their SQL on
         it and wrap access in ``translated``."""
         return self._pool.connection()
+
+    def ready(self) -> None:
+        """The eager open: the pool, its schema and migrations were established when the backend opened this handle,
+        so an unreachable server or a failed migration already raised there."""
 
     def serves_same_store(self, other: object) -> bool:
         """Whether ``other`` reads and writes through this handle's pool: the same schema and the same backend

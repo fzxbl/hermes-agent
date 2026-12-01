@@ -41,7 +41,7 @@ __all__ = [
     "store_owner_name",
 ]
 
-_KNOWN_PROVIDERS = ("sqlite",)
+_KNOWN_PROVIDERS = ("sqlite", "postgres")
 
 # The names a handle forwards to its bound store: the storage interface's attributes and the eager open.
 _FORWARDED = frozenset(inspect.get_annotations(PersistenceStore)) | {"ready"}
@@ -137,9 +137,9 @@ def store_owner_name(profile_dir: Path) -> Optional[str]:
     return None
 
 
-def _provider_for_home(home: Path) -> str:
-    """The configured ``persistence.provider`` for ``home``: the process config for the current home, the target's own
-    ``config.yaml`` for another one. An absent section or file means ``sqlite``."""
+def _persistence_section(home: Path) -> Any:
+    """The ``persistence`` section of ``home``'s config: the process config for the current home, the target's own
+    ``config.yaml`` for another one."""
     from hermes_constants import get_hermes_home, hermes_home_key
 
     section: Any = None
@@ -159,6 +159,12 @@ def _provider_for_home(home: Path) -> str:
                 loaded = None
             if isinstance(loaded, dict):
                 section = loaded.get("persistence")
+    return section
+
+
+def _provider_for_home(home: Path) -> str:
+    """The configured ``persistence.provider`` for ``home``. An absent section or file means ``sqlite``."""
+    section = _persistence_section(home)
     provider = "sqlite"
     if isinstance(section, dict) and section.get("provider"):
         provider = str(section["provider"])
@@ -176,7 +182,22 @@ def _assemble(provider: str, stores: Mapping[str, Path], *, read_only: bool = Fa
         from persistence.sqlite import SQLiteBackend
 
         return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift)
+    if provider == "postgres":
+        from persistence.postgres._backend import PostgresBackend
+        from persistence.postgres._pool import postgres_dsn
+
+        return PostgresBackend({key: _postgres_schema(key) for key in stores}, postgres_dsn(), read_only=read_only)
     raise ValueError(f"unknown persistence provider {provider!r}")
+
+
+def _postgres_schema(home_key: str) -> str:
+    """The Postgres schema of the profile at ``home_key``: its ``persistence.postgres.schema``, else the default name."""
+    from persistence.postgres._pool import schema_for_profile
+
+    scope = profile_scope(home=Path(home_key))
+    section = _persistence_section(scope.profile_dir)
+    configured = section.get("postgres", {}).get("schema") if isinstance(section, dict) else None
+    return schema_for_profile(scope, configured if isinstance(configured, str) and configured else None)
 
 
 def _state_db(scope: ProfileScope) -> Path:
@@ -297,11 +318,18 @@ def open_profile_repair(scope: ProfileScope, *, read_only: bool) -> ProfileRepai
 
 def store_location(scope: ProfileScope) -> Optional[Path]:
     """The file that holds ``scope``'s store under the configured provider, or ``None`` for a provider without one."""
+    if _provider_for_home(scope.profile_dir) == "postgres":
+        return None
     return _state_db(scope)
 
 
 def storage_health(scope: ProfileScope) -> StorageHealth:
     """The health latch and readiness probe of ``scope``'s store, answered without opening it."""
+    if _provider_for_home(scope.profile_dir) == "postgres":
+        from persistence.postgres._backend import PostgresSchemaHealth
+        from persistence.postgres._pool import postgres_dsn
+
+        return PostgresSchemaHealth(postgres_dsn(), _postgres_schema(scope.hermes_home_key))
     from persistence.sqlite.services import SQLiteStorageHealth
 
     return SQLiteStorageHealth(_state_db(scope))
@@ -316,7 +344,8 @@ def store_exists(scope: ProfileScope) -> bool:
 def live_stores() -> Iterator[list[Persistence]]:
     """A handle on every store this process holds open, for in-process maintenance such as the deferred search-index
     retry. Each store stays open for the block even when its last owner releases it meanwhile; a handle acts on the
-    store as it is held and never opens it again. The handles close when the block exits."""
+    store as it is held and never opens it again. The handles close when the block exits. Only SQLite stores are lent:
+    a Postgres store has no deferred search-index rebuild to retry (pg_trgm indexes update with the write)."""
     from persistence.sqlite import SQLiteBackend, _registry
 
     with _registry.borrow_live_shared_session_dbs() as holders:
@@ -338,11 +367,27 @@ def close_stores_under(directory: str | Path) -> int:
     backend that held one acquires it again on its next touch."""
     from persistence.sqlite import _registry
 
-    return _registry.close_all_under(directory)
+    root = Path(directory).expanduser().resolve(strict=False)
+    return _registry.close_all_under(directory) + _close_remote_backends(
+        lambda key: Path(key) == root or root in Path(key).parents)
 
 
 def close_all_stores() -> int:
     """Close every store this process holds, regardless of references (gateway shutdown); returns how many closed."""
     from persistence.sqlite import _registry
 
-    return _registry.close_all()
+    return _registry.close_all() + _close_remote_backends(lambda key: True)
+
+
+def _close_remote_backends(selected: Callable[[str], bool]) -> int:
+    """Close the shared backends whose store lives on a server (the file registry does not track them) for the
+    profiles ``selected`` accepts, and let the next touch assemble a fresh one; returns how many closed."""
+    with _cache_lock:
+        closing = []
+        for key, entry in _shared.items():
+            if entry[0] is not None and entry[0].capabilities.remote and selected(key):
+                closing.append(entry[0])
+                entry[0] = None
+    for backend in closing:
+        backend.close()
+    return len(closing)
