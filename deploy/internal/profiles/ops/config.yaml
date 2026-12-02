@@ -3,6 +3,8 @@ skills: {creation_nudge_interval: 0}
 auxiliary: {background_review: {enabled: false}}
 curator: {enabled: false}
 sessions: {isolate_by_user: true}
+# 会话存储走 Postgres（连接串是密钥，放 .env 的 HERMES_POSTGRES_DSN，不在这里）。
+persistence: {provider: postgres, postgres: {schema: hermes_ops}}
 mcp: {forward_caller_identity: true}
 group_sessions_per_user: true
 thread_sessions_per_user: true

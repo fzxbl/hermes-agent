@@ -177,6 +177,31 @@ processes currently holding the database (`<db> is held by PID <n> (<command>)`)
 so you know what to stop; when the holder scan is partial or unavailable it says
 `cannot prove the database is quiet` instead of giving an all-clear.
 
+## Persistence Backend
+
+The `persistence:` section selects where a profile's sessions, messages, system-prompt snapshots
+and gateway routing live. The default is the per-profile SQLite file (`state.db`); a profile can
+instead use a Postgres schema, which lets a restarted or replacement process resume conversations
+from the stored snapshots.
+
+```yaml
+persistence:
+  # sqlite (default) or postgres.
+  provider: postgres
+  postgres:
+    # Schema that holds this profile's tables. Optional: defaults to
+    # hermes_<profile name> (dashes become underscores). Must be a plain
+    # lower-case identifier of at most 63 bytes; public, information_schema
+    # and pg_* are refused.
+    schema: hermes_ops
+```
+
+`persistence.postgres.schema` is configuration; the connection string is a secret and is not
+read from `config.yaml`. Put it in the profile's `.env` as `HERMES_POSTGRES_DSN`
+(for example `HERMES_POSTGRES_DSN=postgresql://user:password@host:5432/dbname`). The schema is
+created and migrated on first use. One profile owns one schema; give each profile on a shared
+server its own.
+
 ## Environment Variable Substitution
 
 You can reference environment variables in `config.yaml` using `${VAR_NAME}` syntax:

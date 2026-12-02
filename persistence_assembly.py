@@ -183,7 +183,9 @@ def _assemble(provider: str, stores: Mapping[str, Path], *, read_only: bool = Fa
 
         return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift)
     if provider == "postgres":
-        from persistence.postgres._backend import PostgresBackend
+        # The facade, not ``_backend``: its first use loads the repository modules whose ``register_repository``
+        # calls give a store its ``sessions``/``messages``/... attributes.
+        from persistence.postgres import PostgresBackend
         from persistence.postgres._pool import postgres_dsn
 
         return PostgresBackend({key: _postgres_schema(key) for key in stores}, postgres_dsn(), read_only=read_only)

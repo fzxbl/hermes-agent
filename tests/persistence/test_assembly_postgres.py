@@ -91,3 +91,26 @@ def test_live_stores_skips_postgres(pg_profile):
     with assembly.open_persistence(scope, eager=True):
         with assembly.live_stores() as handles:
             assert all(h.scope.hermes_home_key != scope.hermes_home_key for h in handles)
+
+
+def test_resident_open_carries_the_repositories_in_a_fresh_process(pg_profile, dsn):
+    """A process that reaches Postgres only through the assembly (as the gateway does) still gets a store with its
+    repositories: they register on the facade's first use, which the assembly must trigger. A subprocess keeps this
+    independent of what this interpreter already imported."""
+    import subprocess
+    import sys
+
+    scope, _ = pg_profile
+    code = (
+        "import persistence_assembly as a\n"
+        "from persistence.conversation.sessions import NewSession\n"
+        f"h = a.open_persistence(a.profile_scope(home=__import__('pathlib').Path({str(scope.profile_dir)!r})), eager=True)\n"
+        "h.sessions.create(NewSession(session_id='fresh-1', source='feishu'))\n"
+        "print(h.sessions.get('fresh-1').session_id)\n"
+        "h.close()\n"
+    )
+    env = {**os.environ, "HERMES_HOME": str(scope.profile_dir), "HERMES_POSTGRES_DSN": dsn,
+           "PYTHONPATH": os.pathsep.join(sys.path)}
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "fresh-1"

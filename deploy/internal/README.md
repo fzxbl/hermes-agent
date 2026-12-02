@@ -23,6 +23,18 @@ cp -r deploy/internal/plugins/internal-service ~/.hermes/profiles/ops/plugins/
 
 用户插件只有列在 `plugins.enabled` 里才会加载，模板已写入 `hermes-lark-streaming` 与 `internal-service`。
 
+## 会话存储（Postgres）
+
+ops profile 的会话存储走 Postgres，进程重启或换 pod 后读取已落库的 `sessions` / `system_prompts` 快照与工具 pin 续接对话，不重建 system prompt（保持提示缓存前缀不变）。
+
+| 位置 | 键 | 作用 |
+|---|---|---|
+| `config.yaml` | `persistence.provider: postgres` | 选择 Postgres 后端（缺省为 `sqlite`） |
+| `config.yaml` | `persistence.postgres.schema: hermes_ops` | 该 profile 独占的 schema；省略时为 `hermes_<profile 名>` |
+| `.env`（密钥） | `HERMES_POSTGRES_DSN` | 连接串，如 `postgresql://user:password@host:5432/dbname`；缺失时启动即报错 |
+
+DSN 含口令，只放 `.env`，不要写进 `config.yaml`。schema 在首次使用时自动创建并迁移。
+
 ## 飞书权限
 
 飞书应用必须开通 `contact:user.employee_id:readonly`，用于取得发送者的工号，作为按用户隔离与 MCP 身份透传的依据。
