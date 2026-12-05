@@ -39,7 +39,8 @@ def _runtime(tmp_path, monkeypatch, failing):
                                            adopted={}, retiring=False, hosted_room_service=None,
                                            waiters={}, native_waiters=set(),
                                            db=SimpleNamespace(_read_all=lambda *_a: []),
-                                           persistence=SimpleNamespace(admissions=SimpleNamespace(
+                                           persistence=SimpleNamespace(hosted_rooms=SimpleNamespace(),
+                                                                       admissions=SimpleNamespace(
                                                pending_targets=lambda **_kw: frozenset())),
                                            logical_owner=lambda sid: sid,
                                            recover_native_sessions=no_native_sessions), name=name)

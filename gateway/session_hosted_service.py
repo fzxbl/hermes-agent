@@ -298,15 +298,29 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         return rpc.approve(session_id=session_id, request_id=request_id, choice=choice)
 
 
+def _serves_hosted_rooms(authority) -> bool:
+    """Whether this authority's backend registers the hosted-room repositories. Postgres declares the
+    hosted-room capability names for forward compatibility but serves none, so its store exposes no
+    ``hosted_rooms`` repository; such a profile gets no hosted-room service and is left out of the
+    hosted-room lifecycle below rather than crashing the shared gateway's startup for every profile."""
+    return hasattr(authority_persistence(authority), 'hosted_rooms')
+
+
+def hosted_room_authorities(runner):
+    """The serving authorities whose backend can host rooms — the set the hosted-room lifecycle
+    (service creation, the readiness start gate, the post-ready import) acts on."""
+    return [authority for authority in serving_authorities(runner) if _serves_hosted_rooms(authority)]
+
+
 async def ensure_hosted_service(runner):
     """Prepare every transport before readiness can release any coordinator."""
     active = active_authority(runner)
     if active is None:
         raise AuthorityRefusal('profile_mismatch')
-    for authority in serving_authorities(runner):
+    for authority in hosted_room_authorities(runner):
         await _ensure_hosted_service(runner, authority)
     start_ready_hosted_services(runner)
-    return active.hosted_room_service
+    return getattr(active, 'hosted_room_service', None)
 
 
 async def _ensure_hosted_service(runner, authority):
@@ -332,14 +346,15 @@ def start_ready_hosted_services(runner):
     if (getattr(runner, 'session_runtime_descriptor', {}).get('state') != 'ready'
             or getattr(runner, '_draining', False)):
         return
-    services = [getattr(authority, 'hosted_room_service', None) for authority in serving_authorities(runner)]
+    authorities = hosted_room_authorities(runner)
+    services = [getattr(authority, 'hosted_room_service', None) for authority in authorities]
     if any(service is None or not getattr(service, '_transport_installed', False) for service in services):
         return
     for service in services:
         # start() only releases its thread; preparation and disk access happened above.
         service.start()
     from gateway.hosted_rooms_gateway_import import import_after_ready
-    import_after_ready(serving_authorities(runner))
+    import_after_ready(authorities)
 
 
 async def stop_hosted_service(runner, timeout=5):
