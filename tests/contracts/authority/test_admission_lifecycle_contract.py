@@ -9,6 +9,7 @@ from persistence.authority.admissions import CapturedResult, GateRefusal, TurnBo
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
 from persistence.workers.executions import WorkerExecutionId, WorkerKind
+from tests.contracts.authority.test_binding_lineage_contract import _local
 from tests.contracts.conftest import require_capability
 
 SESSION = "sess-life"
@@ -250,6 +251,27 @@ def test_resolve_unknown_commits_a_captured_result_of_this_owner_only(backend, s
     assert (tail.role, tail.display_kind) == ("assistant", "failed_turn") and tail.content != "ignored"
     # CONTRACT: a terminal row with a stored result replays.
     assert store.admissions.resolve_unknown(epoch=epoch, admission_id=record.admission_id, generation=claimed.generation) == resolved
+
+
+def test_resolve_unknown_closes_the_turn_on_a_default_lineage_local_owner(backend, scope_a):
+    # CONTRACT: a local owner's receipt omits the lineage field when it is the default (session_id,). The discarded-turn
+    # closer must still resolve the physical target from that receipt, so a fenced turn resolves to interrupted and its
+    # boundary lands on the owner's own transcript. Regression: the Postgres closer refused the default-lineage receipt
+    # as storage_unavailable, so resolve_unknown failed forever and the session FIFO stayed paused.
+    store = backend.open(scope_a)
+    require_capability(backend, "receipted_writes")
+    require_capability(backend, "durable_admissions")
+    epoch, sid, _binding = _local(store)
+    record, created = store.admissions.admit(epoch=epoch, principal_id="local:user-1", session_id=sid, request_id="lost", payload={"text": "lost"})
+    assert created
+    claimed = store.admissions.claim(epoch=epoch, session_id=sid)
+    store.messages.append(sid, NewMessage(role="user", content="lost"))
+    assert store.admissions.mark_unknown(epoch=epoch, admission_id=record.admission_id, generation=claimed.generation) == "unknown"
+    resolved = store.admissions.resolve_unknown(epoch=epoch, admission_id=record.admission_id, generation=claimed.generation,
+                                                notice="The gateway restarted.")
+    assert (resolved.status, resolved.outcome) == ("terminal", "interrupted")
+    tail = store.messages.read_transcript(sid)[-1]
+    assert (tail.role, tail.content, tail.display_kind) == ("assistant", "The gateway restarted.", "failed_turn")
 
 
 def test_resolve_unknown_of_another_owner_writes_the_notice(backend, scope_a):

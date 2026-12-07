@@ -22,7 +22,8 @@ from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NO
 
 from ..conversation import _message_rows as messages
 from ..conversation._common import chain_ids, lock_ids
-from ..conversation._retirement import POLICY_PREFIX, RESULT_PREFIX, decoded_result, encoded_result
+from ..conversation._retirement import RESULT_PREFIX, decoded_result, encoded_result
+from .runtime_local import physical_target
 
 __all__ = ["close_discarded_turn", "has_result", "load_result", "store_result"]
 
@@ -46,21 +47,14 @@ def has_result(conn: psycopg.Connection, admission_id: str) -> bool:
     return conn.execute("SELECT 1 FROM state_meta WHERE key = %s", (RESULT_PREFIX + admission_id,)).fetchone() is not None
 
 
-def _physical_target(conn: psycopg.Connection, session_id: str) -> str:
-    """The current transcript of a local owner: its policy receipt's newest segment, else the session itself."""
-    saved = conn.execute("SELECT value FROM state_meta WHERE key = %s", (POLICY_PREFIX + session_id,)).fetchone()
-    if saved is None:
-        return session_id
-    receipt = json.loads(saved[0])
-    lineage = receipt.get("lineage")
-    if receipt.get("session_id") != session_id or not isinstance(lineage, list) or not lineage:
-        raise AuthorityRefusal("storage_unavailable")
-    return lineage[-1]
-
-
 def _turn_target(conn: psycopg.Connection, session_id: str) -> str:
-    """The compression tip of the local physical target the closer writes to."""
-    target = _physical_target(conn, session_id)
+    """The compression tip of the local physical target the closer writes to.
+
+    ``physical_target`` is the validated resolver the runtime already uses: it falls back to the default lineage
+    ``[session_id]`` when the receipt omits the field (``bindings_lineage.receipt_of`` writes it only when the lineage
+    is not the default) and runs the receipt's root/link/entry checks. A hand-rolled copy here would drift from it.
+    """
+    target = physical_target(conn, session_id)
     if conn.execute("SELECT 1 FROM sessions WHERE id = %s", (target,)).fetchone() is None:
         raise AuthorityRefusal("not_found")
     return chain_ids(conn, target)[-1]
