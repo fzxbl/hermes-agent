@@ -6,6 +6,9 @@
 # sha-verified lock, and a tag alone would let the base drift under them.
 
 FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308 AS sqlite_build
+# 海外 CDN (deb.debian.org) 慢：apt 换阿里云镜像源。trixie 是 deb822 格式的
+# debian.sources，只需替换 host；/debian 与 /debian-security 阿里云都镜像。
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources
 ARG SQLITE_AUTOCONF_VERSION=3530400
 ARG SQLITE_SHA256=0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c
 RUN apt-get -o Acquire::Retries=3 update && \
@@ -45,6 +48,8 @@ RUN apt-get -o Acquire::Retries=3 update && \
 
 # Same digest as sqlite_build: the built libsqlite must match this libc.
 FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308 AS runtime_base
+# apt 换阿里云镜像源（同 sqlite_build；其余 stage 均继承本 stage 的源文件）。
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources
 
 # Disable Python stdout buffering to ensure logs are printed immediately.
 # Do not write .pyc files at runtime: /opt/hermes is immutable in the
