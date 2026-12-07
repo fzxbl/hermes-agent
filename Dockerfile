@@ -299,6 +299,14 @@ FROM runtime_base AS python_deps
 # recorded selection's stamp hashes the packaging files, and must match the full tree copied below.
 COPY pyproject.toml setup.py uv.lock ./
 RUN touch ./README.md
+# 依赖下载走阿里云 PyPI 镜像：uv sync --frozen 直接按 lock 里的绝对 URL 下载，
+# 只换 host（files.pythonhosted.org→mirrors.aliyun.com/pypi、pypi.org/simple 同理），
+# 路径段与 hash 不变、文件一致，所以 --frozen 照常校验通过、不触发 --locked 重解析。
+# 只在构建期改写，仓库里 commit 的 uv.lock 保持上游原样。
+RUN sed -i \
+    -e 's#https://files.pythonhosted.org/#https://mirrors.aliyun.com/pypi/#g' \
+    -e 's#https://pypi.org/simple#https://mirrors.aliyun.com/pypi/simple#g' \
+    uv.lock
 # --cache puts uv's cache at /opt/hermes/uv-cache, the seed path that
 # pm.packages.uv_cache_dir() merges into $HERMES_HOME/cache/uv on first use.
 # Do not leave the cache at its default: HERMES_HOME is not set yet in this
