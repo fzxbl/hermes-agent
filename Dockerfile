@@ -295,6 +295,11 @@ FROM runtime_base AS python_deps
 # ~25 MB) is baked so the microsoft-office and pdf skills work out of the box:
 # this venv is sealed and has no pip, so the agent could not add them itself.
 #
+# The [postgres] extra (psycopg[binary,pool]) is baked because the internal
+# deploy runs persistence on Postgres (persistence.provider=postgres). The
+# backend imports psycopg at store-open; with the venv sealed there is no
+# runtime lazy-install, so a profile on Postgres crashes at boot without it.
+#
 # Source binding is created after the source copy below. setup.py is copied here too: the
 # recorded selection's stamp hashes the packaging files, and must match the full tree copied below.
 COPY pyproject.toml setup.py uv.lock ./
@@ -316,7 +321,8 @@ RUN python3 -m pm.build_env --source /opt/hermes --python /usr/local/bin/python3
     --cache /opt/hermes/uv-cache \
     --out /opt/hermes/.venv --no-install-project --sealed --record-selection \
     --extra all --extra messaging --extra otlp --extra anthropic --extra bedrock \
-    --extra azure-identity --extra matrix --extra google-chat --extra fal --extra documents
+    --extra azure-identity --extra matrix --extra google-chat --extra fal --extra documents \
+    --extra postgres
 
 # Icons render on the runtime environment: Pillow and resvg-py are core
 # dependencies. A stage of its own so the frontend stage keeps building its
